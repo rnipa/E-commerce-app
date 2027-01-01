@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RubaiyaCustomer" parent="Theme.AppCompat.Light.NoActionBar">
+        <item name="colorPrimary">@color/pharmacy_green</item>
+        <item name="colorPrimaryDark">@color/pharmacy_dark</item>
+        <item name="colorAccent">@color/pharmacy_green</item>
+        <item name="android:windowBackground">@color/canvas_bg</item>
+        <item name="android:statusBarColor">@color/pharmacy_dark</item>
+        <item name="android:navigationBarColor">@color/white</item>
+    </style>
+</resources>

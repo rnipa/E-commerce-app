@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="pharmacy_green">#0B6E52</color>
+    <color name="pharmacy_dark">#064030</color>
+    <color name="canvas_bg">#F7F9F8</color>
+    <color name="white">#FFFFFF</color>
+</resources>

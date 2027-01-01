@@ -59,6 +59,20 @@ import type {
 } from './lib/types';
 
 export default function App() {
+  const [isCustomerApp] = useState<boolean>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const fromQuery = params.get('app') === 'customer' || params.get('mode') === 'customer';
+      const fromUa = navigator.userAgent.includes('RubaiyaCustomerApp');
+      if (fromQuery || fromUa) {
+        sessionStorage.setItem('rp_customer_only_app', '1');
+        return true;
+      }
+      return sessionStorage.getItem('rp_customer_only_app') === '1';
+    } catch {
+      return false;
+    }
+  });
   const [workspace, setWorkspace] = useState<AppWorkspace>('storefront');
   const [lang, setLang] = useState<Language>('bn');
   const [user, setUser] = useState<User | null>(null);
@@ -416,7 +430,10 @@ export default function App() {
               setCart([]);
               setAppliedCoupon(null);
             }}
-            onSwitchWorkspace={setWorkspace}
+            customerOnlyApp={isCustomerApp}
+            onSwitchWorkspace={(next) => {
+              if (!isCustomerApp) setWorkspace(next);
+            }}
           />
           <CartDrawer
             open={cartOpen}
@@ -440,7 +457,7 @@ export default function App() {
         </>
       )}
 
-      {workspace === 'pos' && (
+      {!isCustomerApp && workspace === 'pos' && (
         <PosView
           lang={lang}
           settings={settings}
@@ -458,11 +475,11 @@ export default function App() {
         />
       )}
 
-      {workspace === 'android' && (
+      {!isCustomerApp && workspace === 'android' && (
         <AndroidOverview lang={lang} onBack={() => setWorkspace('storefront')} />
       )}
 
-      {workspace === 'admin' && (
+      {!isCustomerApp && workspace === 'admin' && (
         <AdminErpView
           lang={lang}
           isAdmin={isAdmin}

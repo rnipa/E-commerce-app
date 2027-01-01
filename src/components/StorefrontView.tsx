@@ -54,6 +54,7 @@ interface StorefrontViewProps {
   onAddToCart: (product: Product, qty?: number) => void;
   onOpenCart: () => void;
   onOrderCreated: (order: Order) => void;
+  customerOnlyApp?: boolean;
   onSwitchWorkspace: (w: AppWorkspace) => void;
 }
 
@@ -120,6 +121,7 @@ export function StorefrontView({
   onAddToCart,
   onOpenCart,
   onOrderCreated,
+  customerOnlyApp = false,
   onSwitchWorkspace,
 }: StorefrontViewProps) {
   const [page, setPage] = useState<StorePage>('home');
@@ -222,27 +224,82 @@ export function StorefrontView({
       <div className="bg-white border-b border-[#EDF2F0] no-print">
         <div className="max-w-[1280px] mx-auto px-4 md:px-6 h-10 flex items-center justify-between gap-4 text-xs">
           <div className="flex items-center gap-5 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => onSwitchWorkspace('pos')}
-              className="text-[#4C635A] hover:text-[#0B6E52] whitespace-nowrap shrink-0 font-medium transition-colors"
-            >
-              {t(lang, 'উইন্ডোজ POS', 'Windows POS')}
-            </button>
-            <button
-              type="button"
-              onClick={() => onSwitchWorkspace('admin')}
-              className="text-[#4C635A] hover:text-[#0B6E52] whitespace-nowrap shrink-0 font-medium transition-colors"
-            >
-              {t(lang, 'অ্যাডমিন ERP', 'Owner Admin ERP')}
-            </button>
-            <button
-              type="button"
-              onClick={() => onSwitchWorkspace('android')}
-              className="text-[#4C635A] hover:text-[#0B6E52] whitespace-nowrap shrink-0 font-medium transition-colors"
-            >
-              {t(lang, 'অ্যান্ড্রয়েড অ্যাপ', 'Android App')}
-            </button>
+            {customerOnlyApp ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPage('shop');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className={`whitespace-nowrap shrink-0 font-medium transition-colors ${
+                    page === 'shop' ? 'text-[#0B6E52]' : 'text-[#4C635A] hover:text-[#0B6E52]'
+                  }`}
+                >
+                  {t(lang, 'ওষুধ', 'Shop')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPage('offers');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className={`whitespace-nowrap shrink-0 font-medium transition-colors ${
+                    page === 'offers' ? 'text-[#0B6E52]' : 'text-[#4C635A] hover:text-[#0B6E52]'
+                  }`}
+                >
+                  {t(lang, 'অফার', 'Offers')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPage('track');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className={`whitespace-nowrap shrink-0 font-medium transition-colors ${
+                    page === 'track' ? 'text-[#0B6E52]' : 'text-[#4C635A] hover:text-[#0B6E52]'
+                  }`}
+                >
+                  {t(lang, 'ট্র্যাক', 'Track')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPage('account');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  className={`whitespace-nowrap shrink-0 font-medium transition-colors ${
+                    page === 'account' ? 'text-[#0B6E52]' : 'text-[#4C635A] hover:text-[#0B6E52]'
+                  }`}
+                >
+                  {t(lang, 'অ্যাকাউন্ট', 'Account')}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSwitchWorkspace('pos')}
+                  className="text-[#4C635A] hover:text-[#0B6E52] whitespace-nowrap shrink-0 font-medium transition-colors"
+                >
+                  {t(lang, 'উইন্ডোজ POS', 'Windows POS')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchWorkspace('admin')}
+                  className="text-[#4C635A] hover:text-[#0B6E52] whitespace-nowrap shrink-0 font-medium transition-colors"
+                >
+                  {t(lang, 'অ্যাডমিন ERP', 'Owner Admin ERP')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSwitchWorkspace('android')}
+                  className="text-[#4C635A] hover:text-[#0B6E52] whitespace-nowrap shrink-0 font-medium transition-colors"
+                >
+                  {t(lang, 'অ্যান্ড্রয়েড অ্যাপ', 'Android App')}
+                </button>
+              </>
+            )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
             <button
@@ -363,16 +420,18 @@ export function StorefrontView({
                       </p>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onSwitchWorkspace('android')}
-                    className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#064030] bg-white rounded-lg hover:bg-[#EEF7F3] transition-colors whitespace-nowrap shrink-0"
-                  >
-                    {lang === 'bn'
-                      ? settings.miniBannerCtaBn || settings.miniBannerCta || 'অ্যাপ দেখুন'
-                      : settings.miniBannerCta || 'Explore App'}
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
+                  {!customerOnlyApp && (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchWorkspace('android')}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold text-[#064030] bg-white rounded-lg hover:bg-[#EEF7F3] transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {lang === 'bn'
+                        ? settings.miniBannerCtaBn || settings.miniBannerCta || 'অ্যাপ দেখুন'
+                        : settings.miniBannerCta || 'Explore App'}
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -814,14 +873,16 @@ export function StorefrontView({
             </div>
           </div>
 
-          <div>
-            <p className="font-semibold text-[#0F1F1A] mb-3">{t(lang, 'সংযুক্ত প্ল্যাটফর্ম', 'Connected Interfaces')}</p>
-            <div className="flex flex-col items-start gap-2 text-xs text-[#4C635A]">
-              <button type="button" onClick={() => onSwitchWorkspace('admin')} className="hover:text-[#0B6E52]">Owner Admin ERP</button>
-              <button type="button" onClick={() => onSwitchWorkspace('pos')} className="hover:text-[#0B6E52]">Windows 58mm POS</button>
-              <button type="button" onClick={() => onSwitchWorkspace('android')} className="hover:text-[#0B6E52]">Native Android App (Kotlin + Compose)</button>
+          {!customerOnlyApp && (
+            <div>
+              <p className="font-semibold text-[#0F1F1A] mb-3">{t(lang, 'সংযুক্ত প্ল্যাটফর্ম', 'Connected Interfaces')}</p>
+              <div className="flex flex-col items-start gap-2 text-xs text-[#4C635A]">
+                <button type="button" onClick={() => onSwitchWorkspace('admin')} className="hover:text-[#0B6E52]">Owner Admin ERP</button>
+                <button type="button" onClick={() => onSwitchWorkspace('pos')} className="hover:text-[#0B6E52]">Windows 58mm POS</button>
+                <button type="button" onClick={() => onSwitchWorkspace('android')} className="hover:text-[#0B6E52]">Native Android App (Kotlin + Compose)</button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
         <div className="border-t border-[#EDF2F0] py-4 text-center text-xs text-[#6E857C]">
           © {new Date().getFullYear()} {settings.businessName}. {t(lang, 'সর্বস্বত্ব সংরক্ষিত।', 'All rights reserved.')}

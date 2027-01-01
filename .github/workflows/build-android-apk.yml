@@ -1,4 +1,4 @@
-name: Build RUBAIYA PHARMACY Android APK
+name: Build RUBAIYA PHARMACY Customer APK
 
 on:
   push:
@@ -8,9 +8,13 @@ on:
       - ".github/workflows/build-android-apk.yml"
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: android
@@ -25,16 +29,24 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Set up Android SDK 34
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-34 build-tools;34.0.0"
 
-      - name: Build Debug APK
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build Customer Debug APK
         env:
           RUBAIYA_API_BASE_URL: ${{ vars.RUBAIYA_API_BASE_URL }}
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK Artifact
+      - name: Upload Customer APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: rubaiya-pharmacy-debug-apk
+          name: rubaiya-pharmacy-customer-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
