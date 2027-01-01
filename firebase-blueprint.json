@@ -1,0 +1,356 @@
+{
+  "entities": {
+    "BusinessSettings": {
+      "title": "Business Settings",
+      "description": "Public storefront and ERP configuration for RUBAIYA PHARMACY",
+      "type": "object",
+      "properties": {
+        "businessName": { "type": "string", "maxLength": 120 },
+        "businessNameBn": { "type": "string", "maxLength": 120 },
+        "tagline": { "type": "string", "maxLength": 200 },
+        "taglineBn": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "addressBn": { "type": "string", "maxLength": 300 },
+        "currency": { "type": "string", "enum": ["BDT"] },
+        "currencySymbol": { "type": "string", "maxLength": 8 },
+        "defaultLanguage": { "type": "string", "enum": ["bn", "en"] },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "dateFormat": { "type": "string", "maxLength": 20 },
+        "primaryColor": { "type": "string", "maxLength": 20 },
+        "codEnabled": { "type": "boolean" },
+        "codMinAmount": { "type": "number" },
+        "codMaxAmount": { "type": "number" },
+        "codExtraCharge": { "type": "number" },
+        "storePickupEnabled": { "type": "boolean" },
+        "storePickupAddress": { "type": "string", "maxLength": 300 },
+        "storePickupSchedule": { "type": "string", "maxLength": 160 },
+        "storePickupInstructions": { "type": "string", "maxLength": 400 },
+        "expiryAlertDays": { "type": "array" },
+        "heroTitle": { "type": "string", "maxLength": 160 },
+        "heroTitleBn": { "type": "string", "maxLength": 160 },
+        "heroSubtitle": { "type": "string", "maxLength": 320 },
+        "heroSubtitleBn": { "type": "string", "maxLength": 320 },
+        "announcement": { "type": "string", "maxLength": 200 },
+        "announcementBn": { "type": "string", "maxLength": 200 },
+        "latestAppVersion": { "type": "string", "maxLength": 24 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["businessName", "currency", "defaultLanguage"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Public pharmacy catalog item (excludes internal purchase cost and supplier data)",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 180 },
+        "bnName": { "type": "string", "maxLength": 180 },
+        "brand": { "type": "string", "maxLength": 100 },
+        "generic": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "maxLength": 80 },
+        "manufacturer": { "type": "string", "maxLength": 120 },
+        "strength": { "type": "string", "maxLength": 60 },
+        "dosageForm": { "type": "string", "maxLength": 60 },
+        "packSize": { "type": "string", "maxLength": 60 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "sku": { "type": "string", "maxLength": 64 },
+        "imageUrl": { "type": "string", "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "bnDescription": { "type": "string", "maxLength": 1000 },
+        "sellingPrice": { "type": "number" },
+        "discountPrice": { "type": "number" },
+        "availableStock": { "type": "number" },
+        "reservedStock": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "rxRequired": { "type": "boolean" },
+        "featured": { "type": "boolean" },
+        "bestSeller": { "type": "boolean" },
+        "newArrival": { "type": "boolean" },
+        "onlineVisible": { "type": "boolean" }
+      },
+      "required": ["name", "brand", "category", "sku", "sellingPrice", "availableStock", "rxRequired", "onlineVisible"]
+    },
+    "ProductInternal": {
+      "title": "Product Internal",
+      "description": "Admin-only cost and supplier details",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "purchasePrice": { "type": "number" },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 160 }
+      },
+      "required": ["productId", "purchasePrice"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Product category",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 80 },
+        "bnName": { "type": "string", "maxLength": 80 },
+        "slug": { "type": "string", "maxLength": 80 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "bnName", "slug"]
+    },
+    "Brand": {
+      "title": "Brand",
+      "description": "Pharmaceutical brand",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "manufacturer": { "type": "string", "maxLength": 140 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name"]
+    },
+    "GenericMedicine": {
+      "title": "Generic Medicine",
+      "description": "Generic drug reference record",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 }
+      },
+      "required": ["name"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional discount coupon",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 40 },
+        "type": { "type": "string", "enum": ["percent", "fixed", "free_delivery"] },
+        "value": { "type": "number" },
+        "minOrder": { "type": "number" },
+        "maxDiscount": { "type": "number" },
+        "expiryDate": { "type": "string", "maxLength": 20 },
+        "usageLimit": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["code", "type", "value", "active"]
+    },
+    "DeliveryZone": {
+      "title": "Delivery Zone",
+      "description": "Configurable delivery coverage area and pricing",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "bnName": { "type": "string", "maxLength": 100 },
+        "charge": { "type": "number" },
+        "estimatedTime": { "type": "string", "maxLength": 80 },
+        "minOrder": { "type": "number" },
+        "freeDeliveryThreshold": { "type": "number" },
+        "codAllowed": { "type": "boolean" },
+        "active": { "type": "boolean" }
+      },
+      "required": ["name", "charge", "active"]
+    },
+    "Batch": {
+      "title": "Batch",
+      "description": "FEFO medicine batch tracking",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "productName": { "type": "string", "maxLength": 180 },
+        "batchNumber": { "type": "string", "maxLength": 80 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "purchaseDate": { "type": "string", "maxLength": 20 },
+        "mfgDate": { "type": "string", "maxLength": 20 },
+        "expiryDate": { "type": "string", "maxLength": 20 },
+        "purchasePrice": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "initialQty": { "type": "number" },
+        "availableQty": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "expired", "depleted"] }
+      },
+      "required": ["productId", "batchNumber", "expiryDate", "availableQty", "status"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Medicine supplier and payable balance",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 240 },
+        "payableBalance": { "type": "number" }
+      },
+      "required": ["name", "payableBalance"]
+    },
+    "Purchase": {
+      "title": "Purchase",
+      "description": "Purchase invoice, order, or return",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "maxLength": 60 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "supplierName": { "type": "string", "maxLength": 160 },
+        "type": { "type": "string", "enum": ["invoice", "order", "return"] },
+        "totalAmount": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "dueAmount": { "type": "number" },
+        "status": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 20 }
+      },
+      "required": ["invoiceNumber", "supplierId", "type", "totalAmount"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Synchronized order across Web, Android App, and Windows POS",
+      "type": "object",
+      "properties": {
+        "orderNumber": { "type": "string", "maxLength": 40 },
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "channel": { "type": "string", "enum": ["web", "android", "pos"] },
+        "status": { "type": "string", "maxLength": 40 },
+        "deliveryMethod": { "type": "string", "maxLength": 40 },
+        "paymentMethod": { "type": "string", "enum": ["cod", "store_pickup", "gateway", "cash"] },
+        "paymentStatus": { "type": "string", "enum": ["pending", "paid", "failed", "cancelled", "refunded"] },
+        "subtotal": { "type": "number" },
+        "deliveryCharge": { "type": "number" },
+        "couponDiscount": { "type": "number" },
+        "grandTotal": { "type": "number" }
+      },
+      "required": ["orderNumber", "customerUid", "customerName", "channel", "status", "paymentMethod", "paymentStatus", "grandTotal"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "CRM customer profile and due balance",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "dueBalance": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "totalPurchases": { "type": "number" }
+      },
+      "required": ["name", "phone", "dueBalance"]
+    },
+    "CustomerLedgerEntry": {
+      "title": "Customer Ledger Entry",
+      "description": "Independent debit/credit entry for customer ledger",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["opening", "sale", "payment", "return", "adjustment"] },
+        "debit": { "type": "number" },
+        "credit": { "type": "number" },
+        "runningBalance": { "type": "number" },
+        "date": { "type": "string", "maxLength": 20 }
+      },
+      "required": ["customerId", "type", "debit", "credit", "runningBalance"]
+    },
+    "Account": {
+      "title": "Account",
+      "description": "Chart of Accounts entry",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 20 },
+        "name": { "type": "string", "maxLength": 120 },
+        "type": { "type": "string", "enum": ["asset", "liability", "equity", "revenue", "expense"] },
+        "balance": { "type": "number" }
+      },
+      "required": ["code", "name", "type", "balance"]
+    },
+    "JournalEntry": {
+      "title": "Journal Entry",
+      "description": "Immutable balanced double-entry accounting journal",
+      "type": "object",
+      "properties": {
+        "entryNumber": { "type": "string", "maxLength": 40 },
+        "date": { "type": "string", "maxLength": 20 },
+        "description": { "type": "string", "maxLength": 240 },
+        "channel": { "type": "string", "enum": ["pos", "web", "android", "general"] },
+        "totalDebit": { "type": "number" },
+        "totalCredit": { "type": "number" },
+        "status": { "type": "string", "enum": ["posted"] }
+      },
+      "required": ["entryNumber", "date", "totalDebit", "totalCredit", "status"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Business operating expense",
+      "type": "object",
+      "properties": {
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 200 },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "maxLength": 20 }
+      },
+      "required": ["category", "amount", "date"]
+    },
+    "StockMovement": {
+      "title": "Stock Movement",
+      "description": "Audit log of stock additions and deductions",
+      "type": "object",
+      "properties": {
+        "productId": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 40 },
+        "qtyChange": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "channel": { "type": "string", "maxLength": 30 }
+      },
+      "required": ["productId", "type", "qtyChange"]
+    },
+    "AuditLog": {
+      "title": "Audit Log",
+      "description": "Immutable security and ERP audit trail",
+      "type": "object",
+      "properties": {
+        "actorEmail": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "maxLength": 100 },
+        "entity": { "type": "string", "maxLength": 60 },
+        "details": { "type": "string", "maxLength": 400 }
+      },
+      "required": ["actorEmail", "action", "entity"]
+    },
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "Private authenticated user profile",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["uid", "email"]
+    }
+  },
+  "firestore": {
+    "/settings/{settingId}": { "schema": { "$ref": "#/entities/BusinessSettings" }, "description": "Business settings document (public read, admin write)" },
+    "/products/{productId}": { "schema": { "$ref": "#/entities/Product" }, "description": "Public pharmacy catalog" },
+    "/productInternals/{productId}": { "schema": { "$ref": "#/entities/ProductInternal" }, "description": "Admin-only cost & supplier records" },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Public product categories" },
+    "/brands/{brandId}": { "schema": { "$ref": "#/entities/Brand" }, "description": "Public brands" },
+    "/generics/{genericId}": { "schema": { "$ref": "#/entities/GenericMedicine" }, "description": "Public generic names" },
+    "/coupons/{couponId}": { "schema": { "$ref": "#/entities/Coupon" }, "description": "Active promotional coupons" },
+    "/deliveryZones/{zoneId}": { "schema": { "$ref": "#/entities/DeliveryZone" }, "description": "Delivery coverage zones and charges" },
+    "/batches/{batchId}": { "schema": { "$ref": "#/entities/Batch" }, "description": "Admin-only FEFO batches" },
+    "/suppliers/{supplierId}": { "schema": { "$ref": "#/entities/Supplier" }, "description": "Admin-only suppliers" },
+    "/purchases/{purchaseId}": { "schema": { "$ref": "#/entities/Purchase" }, "description": "Admin-only purchases" },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Orders (owner/customer scoped read, verified create)" },
+    "/customers/{customerId}": { "schema": { "$ref": "#/entities/Customer" }, "description": "Admin-only CRM and due records" },
+    "/customerLedger/{entryId}": { "schema": { "$ref": "#/entities/CustomerLedgerEntry" }, "description": "Customer ledger entries" },
+    "/creditRequests/{requestId}": { "schema": { "$ref": "#/entities/Customer" }, "description": "POS credit approval requests" },
+    "/accounts/{accountId}": { "schema": { "$ref": "#/entities/Account" }, "description": "Double-entry Chart of Accounts" },
+    "/journalEntries/{entryId}": { "schema": { "$ref": "#/entities/JournalEntry" }, "description": "Immutable balanced journal entries" },
+    "/expenses/{expenseId}": { "schema": { "$ref": "#/entities/Expense" }, "description": "Admin-only expenses" },
+    "/returns/{returnId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Admin-only returns and refunds" },
+    "/messages/{messageId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin-only SMS and WhatsApp communication history" },
+    "/notifications/{notifId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "User-scoped notifications" },
+    "/stockMovements/{movementId}": { "schema": { "$ref": "#/entities/StockMovement" }, "description": "Admin-only stock movement log" },
+    "/auditLogs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin-only audit logs" },
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private user profile" },
+    "/users/{userId}/addresses/{addressId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User saved delivery addresses" },
+    "/users/{userId}/saved/{productId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User saved wishlist products" },
+    "/admins/{adminUid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Admin registry" }
+  }
+}

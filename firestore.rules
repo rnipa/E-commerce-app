@@ -1,0 +1,278 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() {
+      return request.resource.data;
+    }
+    function existing() {
+      return resource.data;
+    }
+    function isSignedIn() {
+      return request.auth != null;
+    }
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'rasidulhasanifty@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    // Validation helpers
+    function isValidOrderCreate(data) {
+      return data.keys().hasAll([
+          'orderNumber', 'customerUid', 'customerName', 'customerPhone',
+          'channel', 'status', 'deliveryMethod', 'paymentMethod',
+          'paymentStatus', 'items', 'subtotal', 'deliveryCharge',
+          'couponDiscount', 'grandTotal', 'createdAt'
+        ])
+        && data.orderNumber is string && data.orderNumber.size() > 0 && data.orderNumber.size() <= 40
+        && data.customerUid is string && data.customerUid == request.auth.uid && data.customerUid.size() <= 128
+        && data.customerName is string && data.customerName.size() > 0 && data.customerName.size() <= 120
+        && data.customerPhone is string && data.customerPhone.size() >= 6 && data.customerPhone.size() <= 40
+        && data.channel in ['web', 'android']
+        && data.status == 'Pending'
+        && data.deliveryMethod is string && data.deliveryMethod.size() <= 40
+        && data.paymentMethod in ['cod', 'store_pickup', 'gateway']
+        && data.paymentStatus == 'pending'
+        && data.items is list && data.items.size() > 0 && data.items.size() <= 50
+        && data.subtotal is number && data.subtotal >= 0
+        && data.deliveryCharge is number && data.deliveryCharge >= 0
+        && data.couponDiscount is number && data.couponDiscount >= 0
+        && data.grandTotal is number && data.grandTotal >= 0
+        && (!('customerEmail' in data) || (data.customerEmail is string && data.customerEmail.size() <= 120))
+        && (!('deliveryAddress' in data) || data.deliveryAddress is map)
+        && (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 40))
+        && (!('rxNote' in data) || (data.rxNote is string && data.rxNote.size() <= 500));
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'phone', 'updatedAt', 'smsConsent', 'whatsappConsent'])
+        && data.uid is string && data.uid == userId && data.uid.size() <= 128
+        && data.email is string && data.email.size() <= 120
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 40));
+    }
+
+    function isValidAddress(data) {
+      return data.keys().hasAll(['label', 'division', 'district', 'upazila', 'fullAddress', 'phone'])
+        && data.keys().hasOnly(['label', 'division', 'district', 'upazila', 'area', 'fullAddress', 'landmark', 'phone', 'isDefault'])
+        && data.label is string && data.label.size() <= 60
+        && data.division is string && data.division.size() <= 60
+        && data.district is string && data.district.size() <= 60
+        && data.upazila is string && data.upazila.size() <= 80
+        && data.fullAddress is string && data.fullAddress.size() <= 300
+        && data.phone is string && data.phone.size() <= 40;
+    }
+
+    function isValidJournal(data) {
+      return data.keys().hasAll(['entryNumber', 'date', 'description', 'channel', 'lines', 'totalDebit', 'totalCredit', 'status'])
+        && data.entryNumber is string && data.entryNumber.size() <= 40
+        && data.date is string && data.date.size() <= 20
+        && data.description is string && data.description.size() <= 240
+        && data.channel in ['pos', 'web', 'android', 'general']
+        && data.lines is list && data.lines.size() >= 2 && data.lines.size() <= 40
+        && data.totalDebit is number && data.totalDebit >= 0
+        && data.totalCredit is number && data.totalCredit >= 0
+        && data.totalDebit == data.totalCredit
+        && data.status == 'posted';
+    }
+
+    // Public catalog & settings
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if true;
+      allow write: if isAdmin();
+    }
+
+    match /products/{productId} {
+      allow get: if isValidId(productId);
+      allow list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(productId);
+    }
+
+    match /categories/{categoryId} {
+      allow get: if isValidId(categoryId);
+      allow list: if true;
+      allow write: if isAdmin() && isValidId(categoryId);
+    }
+
+    match /brands/{brandId} {
+      allow get: if isValidId(brandId);
+      allow list: if true;
+      allow write: if isAdmin() && isValidId(brandId);
+    }
+
+    match /generics/{genericId} {
+      allow get: if isValidId(genericId);
+      allow list: if true;
+      allow write: if isAdmin() && isValidId(genericId);
+    }
+
+    match /coupons/{couponId} {
+      allow get: if isValidId(couponId);
+      allow list: if true;
+      allow write: if isAdmin() && isValidId(couponId);
+    }
+
+    match /deliveryZones/{zoneId} {
+      allow get: if isValidId(zoneId);
+      allow list: if true;
+      allow write: if isAdmin() && isValidId(zoneId);
+    }
+
+    // Admin-only ERP collections
+    match /productInternals/{productId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(productId);
+    }
+
+    match /batches/{batchId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(batchId);
+    }
+
+    match /suppliers/{supplierId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(supplierId);
+    }
+
+    match /purchases/{purchaseId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(purchaseId);
+    }
+
+    match /customers/{customerId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(customerId);
+    }
+
+    match /customerLedger/{entryId} {
+      allow get: if isValidId(entryId) && (isAdmin() || (isSignedIn() && existing().customerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().customerUid == request.auth.uid);
+      allow write: if isAdmin() && isValidId(entryId);
+    }
+
+    match /creditRequests/{requestId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(requestId);
+    }
+
+    match /accounts/{accountId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(accountId);
+    }
+
+    // Immutable double-entry journals (balanced, no deletes)
+    match /journalEntries/{entryId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(entryId) && isValidJournal(incoming());
+      allow update, delete: if false;
+    }
+
+    match /expenses/{expenseId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(expenseId);
+    }
+
+    match /cashMovements/{movementId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(movementId);
+    }
+
+    match /cashClosings/{closingId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(closingId);
+    }
+
+    match /returns/{returnId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(returnId);
+    }
+
+    match /messages/{messageId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(messageId);
+    }
+
+    match /stockMovements/{movementId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidId(movementId);
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId);
+      allow update, delete: if false;
+    }
+
+    // Orders (customer scoped + admin full control)
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId) && (isAdmin() || (isSignedIn() && existing().customerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().customerUid == request.auth.uid);
+      allow create: if isValidId(orderId) && (
+        isAdmin() ||
+        (isVerified() && isValidOrderCreate(incoming()))
+      );
+      allow update: if isValidId(orderId) && isAdmin();
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // Notifications (recipient scoped + admin)
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isAdmin() || (isSignedIn() && existing().recipientUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().recipientUid == request.auth.uid);
+      allow create: if isAdmin() && isValidId(notifId);
+      allow update: if isValidId(notifId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().recipientUid == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['read']))
+      );
+      allow delete: if isAdmin() && isValidId(notifId);
+    }
+
+    // User profiles & private subcollections
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) && isValidUserProfile(incoming(), userId);
+      allow update: if isValidId(userId) && (isAdmin() || (isOwner(userId) && isValidUserProfile(incoming(), userId)));
+      allow delete: if isAdmin() && isValidId(userId);
+
+      match /addresses/{addressId} {
+        allow get: if isValidId(addressId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update: if isValidId(addressId) && isOwner(userId) && isValidAddress(incoming());
+        allow delete: if isValidId(addressId) && (isOwner(userId) || isAdmin());
+      }
+
+      match /saved/{productId} {
+        allow get: if isValidId(productId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, delete: if isValidId(productId) && isOwner(userId);
+      }
+    }
+
+    // Admin registry
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow write: if isAdmin() && isValidId(adminUid);
+    }
+  }
+}

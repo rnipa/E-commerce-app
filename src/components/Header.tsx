@@ -1,0 +1,117 @@
+import { useState } from 'react';
+import { ShoppingBag, X } from 'lucide-react';
+import { t, UI_COPY } from '../lib/i18n';
+import { isSafeMediaUrl } from '../lib/mediaUtils';
+import type { BusinessSettings, Language } from '../lib/types';
+
+export type StorePage =
+  | 'home'
+  | 'shop'
+  | 'categories'
+  | 'offers'
+  | 'track'
+  | 'account'
+  | 'product'
+  | 'checkout'
+  | 'policy';
+
+interface HeaderProps {
+  lang: Language;
+  settings: BusinessSettings;
+  activePage: StorePage;
+  cartCount: number;
+  announcementVisible: boolean;
+  onDismissAnnouncement: () => void;
+  onNavigate: (page: StorePage) => void;
+  onOpenCart: () => void;
+}
+
+export function Header({
+  lang,
+  settings,
+  activePage,
+  cartCount,
+  announcementVisible,
+  onDismissAnnouncement,
+  onNavigate,
+  onOpenCart,
+}: HeaderProps) {
+  const [logoError, setLogoError] = useState(false);
+
+  const navItems: { id: StorePage; label: string }[] = [
+    { id: 'shop', label: t(lang, UI_COPY.navShop.bn, UI_COPY.navShop.en) },
+    { id: 'categories', label: t(lang, UI_COPY.navCategories.bn, UI_COPY.navCategories.en) },
+    { id: 'offers', label: t(lang, UI_COPY.navOffers.bn, UI_COPY.navOffers.en) },
+    { id: 'track', label: t(lang, UI_COPY.navTrack.bn, UI_COPY.navTrack.en) },
+    { id: 'account', label: t(lang, UI_COPY.navAccount.bn, UI_COPY.navAccount.en) },
+  ];
+
+  const brandName = lang === 'bn' ? settings.businessNameBn || settings.businessName : settings.businessName;
+  const announcementText = lang === 'bn' ? settings.announcementBn || settings.announcement : settings.announcement;
+  const hasLogo = isSafeMediaUrl(settings.logoUrl) && !logoError;
+
+  return (
+    <div className="sticky top-0 z-40 no-print bg-white/95 backdrop-blur-sm border-b border-[#D8E3DE]">
+      {announcementVisible && announcementText && (
+        <div className="bg-[#064030] text-white text-xs px-4 py-1.5 flex items-center justify-between gap-4">
+          <p className="truncate flex-1 text-center font-medium">{announcementText}</p>
+          <button
+            type="button"
+            aria-label="Dismiss announcement"
+            onClick={onDismissAnnouncement}
+            className="text-white/80 hover:text-white shrink-0 p-0.5"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      <header className="max-w-[1280px] mx-auto px-4 md:px-6 h-16 flex items-center justify-between gap-8">
+        <button
+          type="button"
+          onClick={() => onNavigate('home')}
+          className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-[#064030] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0B6E52] rounded"
+        >
+          {hasLogo && (
+            <img
+              src={settings.logoUrl}
+              alt={brandName}
+              referrerPolicy="no-referrer"
+              onError={() => setLogoError(true)}
+              className="h-8 w-8 rounded-lg object-cover border border-[#D8E3DE] shrink-0"
+            />
+          )}
+          <span>{brandName}</span>
+        </button>
+
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-[#4C635A]">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onNavigate(item.id)}
+              className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                activePage === item.id
+                  ? 'text-[#0B6E52] border-[#0B6E52]'
+                  : 'border-transparent hover:text-[#0F1F1A] hover:border-[#D8E3DE]'
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
+
+        <button
+          type="button"
+          onClick={onOpenCart}
+          className="inline-flex items-center gap-2 px-4 py-2 text-sm font-semibold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942] transition-colors whitespace-nowrap shrink-0 tabular-nums"
+        >
+          <ShoppingBag className="w-4 h-4" />
+          <span>
+            {t(lang, UI_COPY.cart.bn, UI_COPY.cart.en)} ({cartCount})
+          </span>
+        </button>
+      </header>
+    </div>
+  );
+}

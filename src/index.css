@@ -1,0 +1,76 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "Hind Siliguri", ui-sans-serif, system-ui, sans-serif;
+  --font-bn: "Hind Siliguri", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --color-pharmacy-950: #042B20;
+  --color-pharmacy-900: #064030;
+  --color-pharmacy-800: #095942;
+  --color-pharmacy-700: #0B6E52;
+  --color-pharmacy-600: #118A67;
+  --color-pharmacy-500: #1BA67C;
+  --color-pharmacy-100: #DCF2E9;
+  --color-pharmacy-50: #EEF7F3;
+
+  --color-accent-amber: #C47A12;
+  --color-ink-900: #0F1F1A;
+  --color-ink-700: #273D35;
+  --color-ink-500: #4C635A;
+  --color-ink-400: #6E857C;
+
+  --color-canvas: #F4F7F5;
+  --color-surface: #FFFFFF;
+  --color-line: #D8E3DE;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    color: var(--color-ink-900);
+    background-color: var(--color-canvas);
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.receipt-preview-compact { font-size: 9px; line-height: 1.28; }
+.receipt-preview-normal { font-size: 10.5px; line-height: 1.38; }
+.receipt-preview-large { font-size: 12px; line-height: 1.44; }
+
+@media print {
+  @page {
+    size: 58mm auto;
+    margin: 2mm;
+  }
+
+  body.print-thermal-58 {
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  body.print-thermal-58 .no-print {
+    display: none !important;
+  }
+
+  body.print-thermal-58 .thermal-receipt-58 {
+    display: block !important;
+    width: 54mm !important;
+    max-width: 54mm !important;
+    margin: 0 auto !important;
+    padding: 1.5mm !important;
+    box-shadow: none !important;
+    border: none !important;
+    color: #000000 !important;
+    background: #ffffff !important;
+  }
+
+  body:not(.print-thermal-58) .no-print {
+    display: none !important;
+  }
+}
