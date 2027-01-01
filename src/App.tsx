@@ -84,6 +84,7 @@ export default function App() {
   const [zones, setZones] = useState<DeliveryZone[]>(INITIAL_DELIVERY_ZONES);
   const [coupons, setCoupons] = useState<Coupon[]>(INITIAL_COUPONS);
   const [integrations, setIntegrations] = useState<IntegrationState[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(true);
 
   // Cart persistence
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -131,13 +132,20 @@ export default function App() {
     return unsub;
   }, []);
 
+  const fetchPublicCatalog = () => {
+    setCatalogLoading(true);
+    loadPublicCatalog()
+      .then((res) => {
+        setProducts(res.products);
+        setZones(res.zones);
+        setCoupons(res.coupons);
+        setSettings(res.settings);
+      })
+      .finally(() => setCatalogLoading(false));
+  };
+
   useEffect(() => {
-    loadPublicCatalog().then((res) => {
-      setProducts(res.products);
-      setZones(res.zones);
-      setCoupons(res.coupons);
-      setSettings(res.settings);
-    });
+    fetchPublicCatalog();
     fetch('/api/config/integrations')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
@@ -431,6 +439,8 @@ export default function App() {
               setAppliedCoupon(null);
             }}
             customerOnlyApp={isCustomerApp}
+            catalogLoading={catalogLoading}
+            onRetryCatalog={fetchPublicCatalog}
             onSwitchWorkspace={(next) => {
               if (!isCustomerApp) setWorkspace(next);
             }}

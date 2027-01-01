@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RUBAIYA PHARMACY</string>
+    <string name="app_tagline">Your Health, Our Priority.</string>
+    <string name="offline_title">ইন্টারনেট সংযোগ নেই</string>
+    <string name="offline_message">ইন্টারনেট সংযোগ পরীক্ষা করে আবার চেষ্টা করুন।\nNo internet connection. Please check your network and retry.</string>
+    <string name="retry_button">আবার চেষ্টা করুন / Retry</string>
 </resources>

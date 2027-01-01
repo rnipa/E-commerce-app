@@ -4,13 +4,18 @@ import {
   Check,
   Clock,
   Copy,
+  Grid2x2,
+  Home,
   MapPin,
   Phone,
   Search,
   Share2,
   ShieldCheck,
+  ShoppingBag,
   Smartphone,
   Truck,
+  User as UserIcon,
+  WifiOff,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import { formatBDT, formatDateDhaka, t } from '../lib/i18n';
@@ -35,6 +40,7 @@ import type {
 import { CheckoutView } from './CheckoutView';
 import { Header, type StorePage } from './Header';
 import { ProductCard } from './ProductCard';
+import { SmartSearchModal } from './SmartSearchModal';
 
 interface StorefrontViewProps {
   lang: Language;
@@ -55,6 +61,8 @@ interface StorefrontViewProps {
   onOpenCart: () => void;
   onOrderCreated: (order: Order) => void;
   customerOnlyApp?: boolean;
+  catalogLoading?: boolean;
+  onRetryCatalog?: () => void;
   onSwitchWorkspace: (w: AppWorkspace) => void;
 }
 
@@ -122,6 +130,8 @@ export function StorefrontView({
   onOpenCart,
   onOrderCreated,
   customerOnlyApp = false,
+  catalogLoading = false,
+  onRetryCatalog,
   onSwitchWorkspace,
 }: StorefrontViewProps) {
   const [page, setPage] = useState<StorePage>('home');
@@ -129,11 +139,26 @@ export function StorefrontView({
   const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
   const [detailQty, setDetailQty] = useState(1);
   const [search, setSearch] = useState('');
+  const [searchModalOpen, setSearchModalOpen] = useState(false);
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [sortBy, setSortBy] = useState<'featured' | 'price_asc' | 'price_desc'>('featured');
   const [policyKey, setPolicyKey] = useState<string>('about');
   const [trackInput, setTrackInput] = useState('');
   const [shareCopied, setShareCopied] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
+  useEffect(() => {
+    const onUp = () => setIsOnline(true);
+    const onDown = () => setIsOnline(false);
+    window.addEventListener('online', onUp);
+    window.addEventListener('offline', onDown);
+    return () => {
+      window.removeEventListener('online', onUp);
+      window.removeEventListener('offline', onDown);
+    };
+  }, []);
 
   useEffect(() => {
     const onOpenCheckout = () => setPage('checkout');
@@ -205,7 +230,7 @@ export function StorefrontView({
     : '';
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F4F7F5]">
+    <div className="min-h-screen flex flex-col bg-[#F4F7F5] pb-20 md:pb-0">
       <Header
         lang={lang}
         settings={settings}
@@ -218,7 +243,30 @@ export function StorefrontView({
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
         onOpenCart={onOpenCart}
+        onOpenSearch={() => setSearchModalOpen(true)}
       />
+
+      {!isOnline && (
+        <div className="bg-[#9A5B00] text-white text-xs px-4 py-2 flex items-center justify-center gap-3 no-print">
+          <WifiOff className="w-4 h-4 shrink-0" />
+          <span>
+            {t(
+              lang,
+              'ইন্টারনেট সংযোগ বিচ্ছিন্ন আছে। সংযোগ ফিরে এলে আবার চেষ্টা করুন।',
+              'You appear to be offline. Live stock and orders require a connection.'
+            )}
+          </span>
+          {onRetryCatalog && (
+            <button
+              type="button"
+              onClick={onRetryCatalog}
+              className="px-2.5 py-1 bg-white/20 hover:bg-white/30 rounded font-semibold whitespace-nowrap shrink-0"
+            >
+              {t(lang, 'রিস্টার্ট', 'Retry')}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Quiet sub-bar for language + workspace routing */}
       <div className="bg-white border-b border-[#EDF2F0] no-print">
@@ -477,9 +525,29 @@ export function StorefrontView({
                 </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {onlineProducts.slice(0, 6).map((p) => (
-                  <ProductCard key={p.id} product={p} lang={lang} onSelect={openProduct} onAddToCart={onAddToCart} />
-                ))}
+                {catalogLoading && onlineProducts.length === 0
+                  ? [0, 1, 2, 3, 4, 5].map((i) => (
+                      <div
+                        key={i}
+                        className="bg-white border border-[#D8E3DE] rounded-xl overflow-hidden animate-pulse"
+                      >
+                        <div className="aspect-[4/3] bg-[#E6ECE9]" />
+                        <div className="p-4 space-y-2.5">
+                          <div className="h-3 w-24 bg-[#E6ECE9] rounded" />
+                          <div className="h-4 w-3/4 bg-[#E6ECE9] rounded" />
+                          <div className="h-8 w-full bg-[#EEF2F0] rounded mt-3" />
+                        </div>
+                      </div>
+                    ))
+                  : onlineProducts.slice(0, 6).map((p) => (
+                      <ProductCard
+                        key={p.id}
+                        product={p}
+                        lang={lang}
+                        onSelect={openProduct}
+                        onAddToCart={onAddToCart}
+                      />
+                    ))}
               </div>
             </section>
           </div>
@@ -560,11 +628,76 @@ export function StorefrontView({
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-              {(page === 'offers' ? filteredProducts.filter((p) => p.discountPrice) : filteredProducts).map((p) => (
-                <ProductCard key={p.id} product={p} lang={lang} onSelect={openProduct} onAddToCart={onAddToCart} />
-              ))}
-            </div>
+            {(() => {
+              const displayed =
+                page === 'offers'
+                  ? filteredProducts.filter((p) => p.discountPrice)
+                  : filteredProducts;
+
+              if (catalogLoading && displayed.length === 0) {
+                return (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {[0, 1, 2, 3, 4, 5].map((i) => (
+                      <div
+                        key={i}
+                        className="bg-white border border-[#D8E3DE] rounded-xl overflow-hidden animate-pulse"
+                      >
+                        <div className="aspect-[4/3] bg-[#E6ECE9]" />
+                        <div className="p-4 space-y-2.5">
+                          <div className="h-3 w-24 bg-[#E6ECE9] rounded" />
+                          <div className="h-4 w-3/4 bg-[#E6ECE9] rounded" />
+                          <div className="h-8 w-full bg-[#EEF2F0] rounded mt-3" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              }
+
+              if (displayed.length === 0) {
+                return (
+                  <div className="bg-white border border-[#D8E3DE] rounded-2xl py-16 px-6 text-center space-y-3">
+                    <div className="w-12 h-12 rounded-2xl bg-[#EEF7F3] text-[#0B6E52] flex items-center justify-center mx-auto">
+                      <Search className="w-5 h-5" />
+                    </div>
+                    <h3 className="text-base font-bold text-[#0F1F1A]">
+                      {t(lang, 'কোনো পণ্য পাওয়া যায়নি', 'No matching products found')}
+                    </h3>
+                    <p className="text-sm text-[#4C635A] max-w-sm mx-auto">
+                      {t(
+                        lang,
+                        'অন্য নাম বা ক্যাটাগরি দিয়ে চেষ্টা করুন অথবা ফিল্টার মুছে ফেলুন।',
+                        'Try a different keyword or category, or reset your filters to view all medicines.'
+                      )}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearch('');
+                        setCategoryFilter('all');
+                      }}
+                      className="inline-flex items-center justify-center px-5 py-2.5 text-sm font-semibold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942]"
+                    >
+                      {t(lang, 'ফিল্টার রিসেট করুন', 'Clear filters')}
+                    </button>
+                  </div>
+                );
+              }
+
+              return (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {displayed.map((p) => (
+                    <ProductCard
+                      key={p.id}
+                      product={p}
+                      lang={lang}
+                      onSelect={openProduct}
+                      onAddToCart={onAddToCart}
+                    />
+                  ))}
+                </div>
+              );
+            })()}
           </section>
         )}
 
@@ -888,6 +1021,95 @@ export function StorefrontView({
           © {new Date().getFullYear()} {settings.businessName}. {t(lang, 'সর্বস্বত্ব সংরক্ষিত।', 'All rights reserved.')}
         </div>
       </footer>
+
+      {/* Mobile Bottom Navigation (Home, Categories, Search, Cart, Account) */}
+      <nav
+        aria-label={t(lang, 'মোবাইল নেভিগেশন', 'Mobile navigation')}
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-[#D8E3DE] grid grid-cols-5 h-16 no-print"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setPage('home');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+            page === 'home' ? 'text-[#0B6E52]' : 'text-[#6E857C]'
+          }`}
+        >
+          <Home className="w-5 h-5" />
+          <span className="text-[10px] font-semibold whitespace-nowrap">{t(lang, 'হোম', 'Home')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setPage('categories');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+            page === 'categories' || page === 'shop' ? 'text-[#0B6E52]' : 'text-[#6E857C]'
+          }`}
+        >
+          <Grid2x2 className="w-5 h-5" />
+          <span className="text-[10px] font-semibold whitespace-nowrap">{t(lang, 'বিভাগ', 'Categories')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSearchModalOpen(true)}
+          className="flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[#6E857C] hover:text-[#0B6E52] transition-colors"
+        >
+          <Search className="w-5 h-5" />
+          <span className="text-[10px] font-semibold whitespace-nowrap">{t(lang, 'খুঁজুন', 'Search')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenCart}
+          className="relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[#6E857C] hover:text-[#0B6E52] transition-colors"
+        >
+          <span className="relative inline-flex">
+            <ShoppingBag className="w-5 h-5" />
+            {cartCount > 0 && (
+              <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#0B6E52] text-white text-[9px] font-bold flex items-center justify-center tabular-nums">
+                {cartCount > 99 ? '99+' : cartCount}
+              </span>
+            )}
+          </span>
+          <span className="text-[10px] font-semibold whitespace-nowrap">{t(lang, 'কার্ট', 'Cart')}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setPage('account');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
+          className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] transition-colors ${
+            page === 'account' ? 'text-[#0B6E52]' : 'text-[#6E857C]'
+          }`}
+        >
+          <UserIcon className="w-5 h-5" />
+          <span className="text-[10px] font-semibold whitespace-nowrap">{t(lang, 'অ্যাকাউন্ট', 'Account')}</span>
+        </button>
+      </nav>
+
+      {/* Smart Product Search Modal (uses existing catalog & localStorage history) */}
+      <SmartSearchModal
+        open={searchModalOpen}
+        lang={lang}
+        products={products}
+        initialQuery={search}
+        onClose={() => setSearchModalOpen(false)}
+        onSelectProduct={openProduct}
+        onViewAllResults={(q) => {
+          setSearch(q);
+          setCategoryFilter('all');
+          setPage('shop');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+        }}
+      />
     </div>
   );
 }
