@@ -1,14 +1,19 @@
 package bd.com.rubaiyapharmacy.app
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -20,7 +25,9 @@ import android.os.Message
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.OvershootInterpolator
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
@@ -48,13 +55,19 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private lateinit var swipeRefresh: SwipeRefreshLayout
-    private lateinit var progressBar: ProgressBar
+    private lateinit var topProgressBar: ProgressBar
     private lateinit var splashOverlay: FrameLayout
+    private lateinit var splashProgressBar: ProgressBar
+    private lateinit var splashStatusText: TextView
     private lateinit var offlineContainer: LinearLayout
     private lateinit var networkBanner: TextView
+
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var splashDismissed = false
+    private var pageReadyForDismiss = false
+    private var minSplashElapsed = false
     private var pageLoadedOnce = false
+    private var pulseAnimators: MutableList<Animator> = mutableListOf()
     private var connectivityManager: ConnectivityManager? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
@@ -81,7 +94,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#F7F9F8"))
+            setBackgroundColor(Color.parseColor("#F4F7F5"))
         }
 
         swipeRefresh = SwipeRefreshLayout(this).apply {
@@ -100,7 +113,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#F7F9F8"))
+            setBackgroundColor(Color.parseColor("#F4F7F5"))
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
 
@@ -119,33 +132,47 @@ class MainActivity : AppCompatActivity() {
                 setSupportZoom(false)
                 builtInZoomControls = false
                 displayZoomControls = false
-                userAgentString = "${userAgentString ?: ""} RubaiyaCustomerApp/1.2"
+                // Do not inject flags that trigger external browser redirection
+                userAgentString = "${userAgentString ?: ""} RubaiyaCustomerApp/1.3"
             }
 
-            // Preserve cookies & authentication sessions inside the app
+            // Preserve cookies and login sessions strictly inside the APK
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
             cookieManager.setAcceptThirdPartyCookies(this, true)
 
-            // Support file/PDF receipt downloads natively
             setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
                 handleFileDownload(url, userAgent, contentDisposition, mimetype)
             })
 
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                    if (newProgress in 1..99 && pageLoadedOnce) {
-                        progressBar.visibility = View.VISIBLE
-                        progressBar.progress = newProgress
-                    } else {
-                        progressBar.visibility = View.GONE
+                    if (!splashDismissed) {
+                        val visual = newProgress.coerceIn(12, 100)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            splashProgressBar.setProgress(visual, true)
+                        } else {
+                            splashProgressBar.progress = visual
+                        }
+                        if (newProgress >= 95) {
+                            splashStatusText.text = "প্রস্তুত হচ্ছে..."
+                        }
                     }
-                    if (newProgress >= 85 && !splashDismissed) {
-                        dismissSplash()
+
+                    if (newProgress in 1..99 && pageLoadedOnce) {
+                        topProgressBar.visibility = View.VISIBLE
+                        topProgressBar.progress = newProgress
+                    } else {
+                        topProgressBar.visibility = View.GONE
+                    }
+
+                    if (newProgress >= 90) {
+                        pageReadyForDismiss = true
+                        maybeDismissSplash()
                     }
                 }
 
-                // Keep target="_blank" and window.open internal links inside the app instead of launching Chrome
+                // Keep ALL target="_blank" and window.open() web navigation inside the APK instead of Chrome
                 override fun onCreateWindow(
                     view: WebView?,
                     isDialog: Boolean,
@@ -159,7 +186,10 @@ class MainActivity : AppCompatActivity() {
                             request: WebResourceRequest?
                         ): Boolean {
                             val targetUri = request?.url ?: return true
-                            handleNavigation(targetUri)
+                            val handledExternally = handleExternalIntentOnly(targetUri)
+                            if (!handledExternally) {
+                                view?.loadUrl(ensureCustomerModeUrl(targetUri).toString())
+                            }
                             tempWebView.destroy()
                             return true
                         }
@@ -194,21 +224,43 @@ class MainActivity : AppCompatActivity() {
             }
 
             webViewClient = object : WebViewClient() {
+                // Keep ALL HTTP/HTTPS URLs and redirects strictly INSIDE the app WebView — never launch Chrome!
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
                     request: WebResourceRequest?
                 ): Boolean {
                     val uri = request?.url ?: return false
-                    return handleNavigation(uri)
+                    if (handleExternalIntentOnly(uri)) {
+                        return true
+                    }
+
+                    val scheme = uri.scheme?.lowercase() ?: return false
+                    if (scheme == "http" || scheme == "https") {
+                        val normalized = ensureCustomerModeUrl(uri)
+                        if (normalized != uri && request.isForMainFrame) {
+                            view?.loadUrl(normalized.toString())
+                            return true
+                        }
+                        // Return false so WebView loads the page right inside the APK
+                        return false
+                    }
+                    return true
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     pageLoadedOnce = true
+                    pageReadyForDismiss = true
                     swipeRefresh.isRefreshing = false
-                    progressBar.visibility = View.GONE
+                    topProgressBar.visibility = View.GONE
                     CookieManager.getInstance().flush()
-                    dismissSplash()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        splashProgressBar.setProgress(100, true)
+                    } else {
+                        splashProgressBar.progress = 100
+                    }
+                    splashStatusText.text = "স্বাগতম!"
+                    maybeDismissSplash()
                 }
 
                 override fun onReceivedError(
@@ -218,8 +270,9 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     if (request?.isForMainFrame == true) {
                         swipeRefresh.isRefreshing = false
-                        progressBar.visibility = View.GONE
-                        dismissSplash()
+                        topProgressBar.visibility = View.GONE
+                        pageReadyForDismiss = true
+                        maybeDismissSplash()
                         webView.visibility = View.GONE
                         offlineContainer.visibility = View.VISIBLE
                     }
@@ -235,7 +288,7 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
-        progressBar = ProgressBar(
+        topProgressBar = ProgressBar(
             this,
             null,
             android.R.attr.progressBarStyleHorizontal
@@ -266,7 +319,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         offlineContainer = buildOfflineView()
-        splashOverlay = buildSplashOverlay()
+        splashOverlay = buildPremiumSplashOverlay()
 
         root.addView(
             swipeRefresh,
@@ -276,12 +329,12 @@ class MainActivity : AppCompatActivity() {
             )
         )
         root.addView(offlineContainer)
-        root.addView(progressBar)
+        root.addView(topProgressBar)
         root.addView(networkBanner)
         root.addView(splashOverlay)
 
         setContentView(root)
-        animateSplashLogo()
+        startPremiumSplashAnimations()
         registerNetworkMonitor()
 
         onBackPressedDispatcher.addCallback(
@@ -298,72 +351,60 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
-        // Safety timeout so splash never hangs on slow mobile data
-        root.postDelayed({ dismissSplash() }, 4500L)
+        // Ensure users enjoy the full animated opening screen smoothly (~1.9s minimum)
+        root.postDelayed({
+            minSplashElapsed = true
+            maybeDismissSplash()
+        }, 1900L)
+
+        // Safety timeout so slow mobile internet never locks the splash screen forever
+        root.postDelayed({
+            pageReadyForDismiss = true
+            minSplashElapsed = true
+            maybeDismissSplash()
+        }, 5500L)
 
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState)
-            dismissSplash()
+            pageReadyForDismiss = true
         } else if (isNetworkAvailable()) {
             webView.loadUrl(BuildConfig.STORE_URL)
         } else {
             webView.visibility = View.GONE
             offlineContainer.visibility = View.VISIBLE
-            dismissSplash()
+            pageReadyForDismiss = true
         }
     }
 
     /**
-     * Strictly keeps internal storefront & session/auth routes inside the app WebView
-     * instead of redirecting users to Google Chrome.
+     * ONLY launches external apps for genuine non-browser actions (call, SMS, email, WhatsApp/Facebook share).
+     * Never redirects regular web pages or redirects to Google Chrome!
      */
-    private fun handleNavigation(uri: Uri): Boolean {
+    private fun handleExternalIntentOnly(uri: Uri): Boolean {
         val scheme = uri.scheme?.lowercase() ?: return false
-
-        if (scheme in listOf("tel", "sms", "mailto", "whatsapp", "intent")) {
+        if (scheme in listOf("tel", "sms", "mailto", "whatsapp")) {
             openExternal(uri)
             return true
         }
-
         val host = uri.host?.lowercase() ?: ""
-        val isWhatsAppOrSocialShare =
+        val path = uri.path?.lowercase() ?: ""
+        val isDirectShareLink =
             host == "wa.me" ||
                 host == "api.whatsapp.com" ||
-                host == "www.facebook.com" ||
-                host == "facebook.com"
-
-        if (isWhatsAppOrSocialShare) {
+                ((host == "www.facebook.com" || host == "facebook.com") && path.contains("sharer"))
+        if (isDirectShareLink) {
             openExternal(uri)
             return true
         }
+        return false
+    }
 
-        val isInternalHost =
-            (allowedHost != null && host == allowedHost) ||
-                host.endsWith(".run.app") ||
-                host.endsWith(".firebaseapp.com") ||
-                host.endsWith(".web.app") ||
-                host == "accounts.google.com"
-
-        if (scheme == "http" || scheme == "https") {
-            if (isInternalHost) {
-                // Load inside the app WebView directly (never redirect to Chrome)
-                val currentUrl = webView.url ?: ""
-                if (currentUrl != uri.toString() && !uri.toString().contains("app=customer") && allowedHost != null && host == allowedHost) {
-                    val separator = if (uri.query.isNullOrEmpty()) "?" else "&"
-                    webView.loadUrl("${uri}${separator}app=customer")
-                    return true
-                }
-                if (webView.url != uri.toString() && uri.toString() != BuildConfig.STORE_URL) {
-                    return false
-                }
-                return false
-            }
-            // Genuine third-party external websites open in external browser
-            openExternal(uri)
-            return true
+    private fun ensureCustomerModeUrl(uri: Uri): Uri {
+        val host = uri.host?.lowercase() ?: return uri
+        if (allowedHost != null && host == allowedHost && !uri.toString().contains("app=customer")) {
+            return uri.buildUpon().appendQueryParameter("app", "customer").build()
         }
-
-        return true
+        return uri
     }
 
     private fun handleFileDownload(
@@ -386,108 +427,353 @@ class MainActivity : AppCompatActivity() {
             dm.enqueue(request)
             Toast.makeText(this, "ডাউনলোড শুরু হয়েছে / Downloading...", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
-            openExternal(Uri.parse(url))
+            Toast.makeText(this, "ডাউনলোড সম্পন্ন করা যায়নি", Toast.LENGTH_SHORT).show()
         }
     }
 
-    private fun buildSplashOverlay(): FrameLayout {
+    private fun buildPremiumSplashOverlay(): FrameLayout {
+        val bgGradient = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(
+                Color.parseColor("#042B20"),
+                Color.parseColor("#0B6E52"),
+                Color.parseColor("#064030")
+            )
+        )
+
         return FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#064030"))
+            background = bgGradient
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
 
-            val centerBox = LinearLayout(this@MainActivity).apply {
+            // Decorative expanding radial glow circles
+            val outerGlow = View(this@MainActivity).apply {
+                tag = "splash_glow_outer"
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#18FFFFFF"))
+                }
+                layoutParams = FrameLayout.LayoutParams(dp(300), dp(300), Gravity.CENTER).apply {
+                    bottomMargin = dp(48)
+                }
+                alpha = 0f
+            }
+            addView(outerGlow)
+
+            val centerColumn = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
+                gravity = Gravity.CENTER_HORIZONTAL
                 layoutParams = FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.WRAP_CONTENT,
                     Gravity.CENTER
                 )
+                setPadding(dp(32), 0, dp(32), dp(24))
             }
 
-            val logoContainer = FrameLayout(this@MainActivity).apply {
-                tag = "splash_logo"
+            // Shield + Ripple Rings Frame
+            val logoStage = FrameLayout(this@MainActivity).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(180), dp(180)).apply {
+                    bottomMargin = dp(12)
+                }
+            }
+
+            val ring1 = View(this@MainActivity).apply {
+                tag = "splash_ring_1"
                 background = GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(24).toFloat()
-                    setColor(Color.parseColor("#0B6E52"))
-                    setStroke(dp(2), Color.parseColor("#34A081"))
+                    shape = GradientDrawable.OVAL
+                    setStroke(dp(2), Color.parseColor("#669DE0C6"))
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(92), dp(92)).apply {
-                    bottomMargin = dp(20)
-                }
+                layoutParams = FrameLayout.LayoutParams(dp(116), dp(116), Gravity.CENTER)
+                alpha = 0f
             }
+            val ring2 = View(this@MainActivity).apply {
+                tag = "splash_ring_2"
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setStroke(dp(2), Color.parseColor("#44FFFFFF"))
+                }
+                layoutParams = FrameLayout.LayoutParams(dp(116), dp(116), Gravity.CENTER)
+                alpha = 0f
+            }
+            logoStage.addView(ring1)
+            logoStage.addView(ring2)
 
-            logoContainer.addView(
+            val logoCard = FrameLayout(this@MainActivity).apply {
+                tag = "splash_logo"
+                elevation = dp(10).toFloat()
+                background = GradientDrawable(
+                    GradientDrawable.Orientation.TL_BR,
+                    intArrayOf(
+                        Color.parseColor("#14926D"),
+                        Color.parseColor("#0B6E52")
+                    )
+                ).apply {
+                    cornerRadius = dp(28).toFloat()
+                    setStroke(dp(2), Color.parseColor("#88FFFFFF"))
+                }
+                layoutParams = FrameLayout.LayoutParams(dp(106), dp(106), Gravity.CENTER)
+                alpha = 0f
+            }
+            logoCard.addView(
                 ImageView(this@MainActivity).apply {
                     setImageResource(R.drawable.ic_launcher_foreground)
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    layoutParams = FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER)
+                    layoutParams = FrameLayout.LayoutParams(dp(78), dp(78), Gravity.CENTER)
                 }
             )
+            logoStage.addView(logoCard)
+            centerColumn.addView(logoStage)
 
-            centerBox.addView(logoContainer)
-
-            centerBox.addView(
+            // Bengali brand title
+            centerColumn.addView(
                 TextView(this@MainActivity).apply {
-                    text = getString(R.string.app_name)
-                    textSize = 24f
+                    tag = "splash_title_bn"
+                    text = "রুবিয়া ফার্মেসি"
+                    textSize = 28f
                     typeface = Typeface.DEFAULT_BOLD
-                    letterSpacing = 0.06f
                     setTextColor(Color.WHITE)
                     gravity = Gravity.CENTER
+                    alpha = 0f
+                    translationY = dp(24).toFloat()
                 }
             )
 
-            centerBox.addView(
+            // English wordmark
+            centerColumn.addView(
                 TextView(this@MainActivity).apply {
-                    text = getString(R.string.app_tagline)
-                    textSize = 14f
-                    setTextColor(Color.parseColor("#C7E8DC"))
+                    tag = "splash_title_en"
+                    text = getString(R.string.app_name)
+                    textSize = 15f
+                    typeface = Typeface.DEFAULT_BOLD
+                    letterSpacing = 0.16f
+                    setTextColor(Color.parseColor("#D9F4E9"))
                     gravity = Gravity.CENTER
-                    setPadding(0, dp(6), 0, dp(28))
+                    setPadding(0, dp(4), 0, 0)
+                    alpha = 0f
+                    translationY = dp(20).toFloat()
                 }
             )
 
-            centerBox.addView(
-                ProgressBar(this@MainActivity).apply {
-                    indeterminateTintList =
-                        android.content.res.ColorStateList.valueOf(Color.parseColor("#9DE0C6"))
-                    layoutParams = LinearLayout.LayoutParams(dp(28), dp(28))
+            // Tagline
+            centerColumn.addView(
+                TextView(this@MainActivity).apply {
+                    tag = "splash_tagline"
+                    text = getString(R.string.app_tagline)
+                    textSize = 13f
+                    setTextColor(Color.parseColor("#B5E2D1"))
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(10), 0, dp(32))
+                    alpha = 0f
+                    translationY = dp(18).toFloat()
                 }
             )
 
-            addView(centerBox)
+            // Rounded modern progress track
+            val trackBg = GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+                setColor(Color.parseColor("#33FFFFFF"))
+            }
+            val progressFill = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(
+                    Color.parseColor("#9DE0C6"),
+                    Color.WHITE
+                )
+            ).apply {
+                cornerRadius = dp(6).toFloat()
+            }
+            val layerDrawable = LayerDrawable(
+                arrayOf(
+                    trackBg,
+                    ClipDrawable(progressFill, Gravity.START, ClipDrawable.HORIZONTAL)
+                )
+            ).apply {
+                setId(0, android.R.id.background)
+                setId(1, android.R.id.progress)
+            }
+
+            splashProgressBar = ProgressBar(
+                this@MainActivity,
+                null,
+                android.R.attr.progressBarStyleHorizontal
+            ).apply {
+                tag = "splash_progress"
+                max = 100
+                progress = 15
+                progressDrawable = layerDrawable
+                layoutParams = LinearLayout.LayoutParams(dp(200), dp(6))
+                alpha = 0f
+            }
+            centerColumn.addView(splashProgressBar)
+
+            splashStatusText = TextView(this@MainActivity).apply {
+                tag = "splash_status"
+                text = "দোকান লোড হচ্ছে..."
+                textSize = 12f
+                setTextColor(Color.parseColor("#C7E8DC"))
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10), 0, 0)
+                alpha = 0f
+            }
+            centerColumn.addView(splashStatusText)
+
+            addView(centerColumn)
+
+            // Subtle footer caption
+            addView(
+                TextView(this@MainActivity).apply {
+                    tag = "splash_footer"
+                    text = "Genuine Medicines · Safe Delivery"
+                    textSize = 11f
+                    letterSpacing = 0.08f
+                    setTextColor(Color.parseColor("#99D9F4E9"))
+                    gravity = Gravity.CENTER
+                    setPadding(0, 0, 0, dp(28))
+                    layoutParams = FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM
+                    )
+                    alpha = 0f
+                }
+            )
         }
     }
 
-    private fun animateSplashLogo() {
-        val logo = splashOverlay.findViewWithTag<View>("splash_logo") ?: return
-        logo.scaleX = 0.85f
-        logo.scaleY = 0.85f
-        logo.alpha = 0f
+    private fun startPremiumSplashAnimations() {
+        val logo = splashOverlay.findViewWithTag<View>("splash_logo")
+        val ring1 = splashOverlay.findViewWithTag<View>("splash_ring_1")
+        val ring2 = splashOverlay.findViewWithTag<View>("splash_ring_2")
+        val glow = splashOverlay.findViewWithTag<View>("splash_glow_outer")
+        val titleBn = splashOverlay.findViewWithTag<View>("splash_title_bn")
+        val titleEn = splashOverlay.findViewWithTag<View>("splash_title_en")
+        val tagline = splashOverlay.findViewWithTag<View>("splash_tagline")
+        val progress = splashOverlay.findViewWithTag<View>("splash_progress")
+        val status = splashOverlay.findViewWithTag<View>("splash_status")
+        val footer = splashOverlay.findViewWithTag<View>("splash_footer")
 
-        val set = AnimatorSet()
-        set.playTogether(
-            ObjectAnimator.ofFloat(logo, View.SCALE_X, 0.85f, 1.0f),
-            ObjectAnimator.ofFloat(logo, View.SCALE_Y, 0.85f, 1.0f),
-            ObjectAnimator.ofFloat(logo, View.ALPHA, 0f, 1f)
+        // 1. Logo bouncy overshoot entrance
+        if (logo != null) {
+            logo.scaleX = 0.35f
+            logo.scaleY = 0.35f
+            logo.translationY = dp(32).toFloat()
+            AnimatorSet().apply {
+                playTogether(
+                    ObjectAnimator.ofFloat(logo, View.SCALE_X, 0.35f, 1.0f),
+                    ObjectAnimator.ofFloat(logo, View.SCALE_Y, 0.35f, 1.0f),
+                    ObjectAnimator.ofFloat(logo, View.TRANSLATION_Y, dp(32).toFloat(), 0f),
+                    ObjectAnimator.ofFloat(logo, View.ALPHA, 0f, 1f)
+                )
+                duration = 680L
+                interpolator = OvershootInterpolator(1.35f)
+                start()
+            }
+
+            // Gentle floating breath loop after entrance
+            val floatAnim = ObjectAnimator.ofFloat(logo, View.TRANSLATION_Y, 0f, -dp(5).toFloat(), 0f).apply {
+                duration = 2000L
+                startDelay = 700L
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = AccelerateDecelerateInterpolator()
+            }
+            floatAnim.start()
+            pulseAnimators.add(floatAnim)
+        }
+
+        // 2. Ambient outer glow breathing
+        if (glow != null) {
+            val glowAlpha = ObjectAnimator.ofFloat(glow, View.ALPHA, 0f, 0.55f, 0.25f).apply {
+                duration = 1900L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                interpolator = AccelerateDecelerateInterpolator()
+            }
+            val glowScaleX = ObjectAnimator.ofFloat(glow, View.SCALE_X, 0.85f, 1.15f).apply {
+                duration = 1900L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+            }
+            val glowScaleY = ObjectAnimator.ofFloat(glow, View.SCALE_Y, 0.85f, 1.15f).apply {
+                duration = 1900L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+            }
+            AnimatorSet().apply {
+                playTogether(glowAlpha, glowScaleX, glowScaleY)
+                start()
+                pulseAnimators.add(this)
+            }
+        }
+
+        // 3. Expanding concentric ripple rings
+        listOfNotNull(ring1 to 220L, ring2 to 760L).forEach { (ring, delay) ->
+            val sx = ObjectAnimator.ofFloat(ring, View.SCALE_X, 0.82f, 1.72f).apply {
+                duration = 1550L
+                startDelay = delay
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = DecelerateInterpolator()
+            }
+            val sy = ObjectAnimator.ofFloat(ring, View.SCALE_Y, 0.82f, 1.72f).apply {
+                duration = 1550L
+                startDelay = delay
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = DecelerateInterpolator()
+            }
+            val a = ObjectAnimator.ofFloat(ring, View.ALPHA, 0.65f, 0f).apply {
+                duration = 1550L
+                startDelay = delay
+                repeatCount = ValueAnimator.INFINITE
+                interpolator = DecelerateInterpolator()
+            }
+            AnimatorSet().apply {
+                playTogether(sx, sy, a)
+                start()
+                pulseAnimators.add(this)
+            }
+        }
+
+        // 4. Staggered wordmark, tagline, progress, and footer slide-ups
+        val slideItems = listOf(
+            titleBn to 260L,
+            titleEn to 400L,
+            tagline to 540L,
+            progress to 680L,
+            status to 760L,
+            footer to 840L
         )
-        set.duration = 480L
-        set.interpolator = DecelerateInterpolator()
-        set.start()
+        slideItems.forEach { (view, delay) ->
+            if (view != null) {
+                view.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(520L)
+                    .setStartDelay(delay)
+                    .setInterpolator(DecelerateInterpolator())
+                    .start()
+            }
+        }
     }
 
-    private fun dismissSplash() {
-        if (splashDismissed) return
+    private fun maybeDismissSplash() {
+        if (splashDismissed || !pageReadyForDismiss || !minSplashElapsed) return
         splashDismissed = true
+        pulseAnimators.forEach { it.cancel() }
+        pulseAnimators.clear()
+
         splashOverlay.animate()
             .alpha(0f)
-            .setDuration(260L)
-            .withEndAction { splashOverlay.visibility = View.GONE }
+            .scaleX(1.06f)
+            .scaleY(1.06f)
+            .setDuration(420L)
+            .setInterpolator(DecelerateInterpolator())
+            .setListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    splashOverlay.visibility = View.GONE
+                }
+            })
             .start()
     }
 
@@ -497,7 +783,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             visibility = View.GONE
             setPadding(dp(28), dp(28), dp(28), dp(28))
-            setBackgroundColor(Color.parseColor("#F7F9F8"))
+            setBackgroundColor(Color.parseColor("#F4F7F5"))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -575,7 +861,7 @@ class MainActivity : AppCompatActivity() {
                 cm.registerDefaultNetworkCallback(callback)
             }
         } catch (_: Exception) {
-            // Safe fallback on restricted devices
+            // Safe fallback
         }
     }
 
@@ -594,7 +880,7 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivity(Intent(Intent.ACTION_VIEW, uri))
         } catch (_: Exception) {
-            // No handler installed on device
+            // Ignore when no target app is installed
         }
     }
 
@@ -613,6 +899,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pulseAnimators.forEach { it.cancel() }
+        pulseAnimators.clear()
         networkCallback?.let { cb ->
             try {
                 connectivityManager?.unregisterNetworkCallback(cb)
