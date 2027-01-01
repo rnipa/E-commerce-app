@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  ArrowUp,
   Check,
   Clock,
   Copy,
@@ -8,6 +9,7 @@ import {
   Home,
   MapPin,
   Phone,
+  RefreshCw,
   Search,
   Share2,
   ShieldCheck,
@@ -18,6 +20,11 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import {
+  clearCachedAppData,
+  pushRecentProductId,
+  readRecentProductIds,
+} from '../lib/cacheStore';
 import { formatBDT, formatDateDhaka, t } from '../lib/i18n';
 import {
   buildProductShareUrl,
@@ -145,6 +152,10 @@ export function StorefrontView({
   const [policyKey, setPolicyKey] = useState<string>('about');
   const [trackInput, setTrackInput] = useState('');
   const [shareCopied, setShareCopied] = useState(false);
+  const [copiedCouponId, setCopiedCouponId] = useState<string | null>(null);
+  const [recentIds, setRecentIds] = useState<string[]>(() => readRecentProductIds());
+  const [showScrollTop, setShowScrollTop] = useState(false);
+  const [cacheNotice, setCacheNotice] = useState('');
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
@@ -152,11 +163,14 @@ export function StorefrontView({
   useEffect(() => {
     const onUp = () => setIsOnline(true);
     const onDown = () => setIsOnline(false);
+    const onScroll = () => setShowScrollTop(window.scrollY > 450);
     window.addEventListener('online', onUp);
     window.addEventListener('offline', onDown);
+    window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
       window.removeEventListener('online', onUp);
       window.removeEventListener('offline', onDown);
+      window.removeEventListener('scroll', onScroll);
     };
   }, []);
 
@@ -208,9 +222,16 @@ export function StorefrontView({
     setSelectedProduct(p);
     setDetailQty(1);
     setShareCopied(false);
+    setRecentIds(pushRecentProductId(p.id));
     setPage('product');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
+
+  const recentProducts = useMemo(() => {
+    if (recentIds.length === 0) return [];
+    const byId = new Map(onlineProducts.map((p) => [p.id, p]));
+    return recentIds.map((id) => byId.get(id)).filter((p): p is Product => Boolean(p));
+  }, [recentIds, onlineProducts]);
 
   const trackedOrder = useMemo(() => {
     const q = trackInput.trim().toUpperCase();
@@ -550,6 +571,33 @@ export function StorefrontView({
                     ))}
               </div>
             </section>
+
+            {/* Recently Viewed Products (stored locally for instant repeat reordering) */}
+            {recentProducts.length > 0 && (
+              <section className="max-w-[1280px] mx-auto px-4 md:px-6 pb-16">
+                <div className="flex items-end justify-between gap-4 mb-5">
+                  <div>
+                    <h2 className="text-xl font-bold text-[#0F1F1A]">
+                      {t(lang, 'সম্প্রতি দেখা পণ্য', 'Recently Viewed')}
+                    </h2>
+                    <p className="text-xs text-[#4C635A] mt-0.5">
+                      {t(lang, 'দ্রুত পুনরায় অর্ডারের জন্য সংরক্ষিত।', 'Saved on this device for quick reordering.')}
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                  {recentProducts.map((p) => (
+                    <ProductCard
+                      key={`recent-${p.id}`}
+                      product={p}
+                      lang={lang}
+                      onSelect={openProduct}
+                      onAddToCart={onAddToCart}
+                    />
+                  ))}
+                </div>
+              </section>
+            )}
           </div>
         )}
 
@@ -615,14 +663,30 @@ export function StorefrontView({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-6">
                 {coupons.filter((c) => c.active).map((c) => (
                   <div key={c.id} className="bg-[#EEF7F3] border border-[#C6E3D7] rounded-xl p-5 flex items-center justify-between gap-4">
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-mono font-bold text-lg text-[#0B6E52]">{c.code}</p>
                       <p className="text-xs text-[#0F1F1A] mt-1">
                         {c.type === 'percent' ? `${c.value}% discount (max ${formatBDT(c.maxDiscount)})` : c.type === 'free_delivery' ? 'Free Delivery' : `${formatBDT(c.value)} off`}
                         {' · '}Min {formatBDT(c.minOrder)}
                       </p>
+                      <p className="text-[11px] text-[#4C635A] mt-1">Exp: {c.expiryDate}</p>
                     </div>
-                    <span className="text-xs text-[#4C635A] whitespace-nowrap">Exp: {c.expiryDate}</span>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(c.code);
+                          setCopiedCouponId(c.id);
+                          window.setTimeout(() => setCopiedCouponId(null), 1800);
+                        } catch {
+                          setCopiedCouponId(null);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-white border border-[#0B6E52]/30 text-[#0B6E52] hover:bg-[#0B6E52] hover:text-white transition-colors whitespace-nowrap shrink-0"
+                    >
+                      {copiedCouponId === c.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedCouponId === c.id ? t(lang, 'কপি হয়েছে', 'Copied') : t(lang, 'কপি', 'Copy')}
+                    </button>
                   </div>
                 ))}
               </div>
@@ -911,6 +975,37 @@ export function StorefrontView({
               )}
             </div>
 
+            {/* Quick Cache Refresh Option */}
+            <div className="bg-white border border-[#D8E3DE] rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-[#0F1F1A]">
+                  {t(lang, 'অ্যাপ ক্যাশ ও দ্রুত লোডিং', 'Cached data & fast loading')}
+                </p>
+                <p className="text-xs text-[#4C635A] mt-0.5">
+                  {t(
+                    lang,
+                    'দ্রুত ওপেন হওয়ার জন্য পণ্যের তালিকা ডিভাইসে সংরক্ষিত থাকে। নতুন আপডেট আনতে রিফ্রেশ করুন।',
+                    'Products are cached on this device for instant startup. Tap refresh to pull the latest data.'
+                  )}
+                </p>
+                {cacheNotice && <p className="text-xs font-semibold text-[#0B6E52] mt-1">{cacheNotice}</p>}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  clearCachedAppData();
+                  setRecentIds([]);
+                  onRetryCatalog?.();
+                  setCacheNotice(t(lang, 'ক্যাশ পরিষ্কার করে নতুন ডাটা লোড হয়েছে।', 'Cache cleared and refreshed.'));
+                  window.setTimeout(() => setCacheNotice(''), 2500);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-[#0B6E52] bg-[#EEF7F3] border border-[#C6E3D7] rounded-lg hover:bg-[#DCF2E9] whitespace-nowrap shrink-0"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                {t(lang, 'ক্যাশ রিফ্রেশ', 'Refresh cache')}
+              </button>
+            </div>
+
             {user && (
               <div className="bg-white border border-[#D8E3DE] rounded-xl p-6">
                 <h2 className="text-lg font-semibold mb-4">{t(lang, 'আমার অর্ডারসমূহ', 'My Orders')}</h2>
@@ -1110,6 +1205,17 @@ export function StorefrontView({
           window.scrollTo({ top: 0, behavior: 'smooth' });
         }}
       />
+      {/* Scroll-to-Top Floating Button */}
+      {showScrollTop && (
+        <button
+          type="button"
+          aria-label={t(lang, 'উপরে যান', 'Scroll to top')}
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          className="fixed right-4 bottom-20 md:bottom-6 z-30 w-11 h-11 rounded-full bg-[#064030] text-white shadow-lg flex items-center justify-center hover:bg-[#0B6E52] active:scale-95 transition-all no-print"
+        >
+          <ArrowUp className="w-5 h-5" />
+        </button>
+      )}
     </div>
   );
 }

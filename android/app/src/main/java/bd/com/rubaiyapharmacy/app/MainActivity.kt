@@ -125,7 +125,11 @@ class MainActivity : AppCompatActivity() {
                 useWideViewPort = true
                 setSupportMultipleWindows(true)
                 javaScriptCanOpenWindowsAutomatically = true
-                cacheMode = WebSettings.LOAD_DEFAULT
+                cacheMode = if (isNetworkAvailable()) {
+                    WebSettings.LOAD_DEFAULT
+                } else {
+                    WebSettings.LOAD_CACHE_ELSE_NETWORK
+                }
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 allowFileAccess = false
                 allowContentAccess = true
@@ -133,7 +137,7 @@ class MainActivity : AppCompatActivity() {
                 builtInZoomControls = false
                 displayZoomControls = false
                 // Do not inject flags that trigger external browser redirection
-                userAgentString = "${userAgentString ?: ""} RubaiyaCustomerApp/1.3"
+                userAgentString = "${userAgentString ?: ""} RubaiyaCustomerApp/1.4"
             }
 
             // Preserve cookies and login sessions strictly inside the APK
@@ -842,6 +846,9 @@ class MainActivity : AppCompatActivity() {
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 runOnUiThread {
+                    if (::webView.isInitialized) {
+                        webView.settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    }
                     showNetworkBanner(true)
                     if (offlineContainer.visibility == View.VISIBLE) {
                         offlineContainer.visibility = View.GONE
@@ -852,7 +859,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onLost(network: Network) {
-                runOnUiThread { showNetworkBanner(false) }
+                runOnUiThread {
+                    if (::webView.isInitialized) {
+                        webView.settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
+                    }
+                    showNetworkBanner(false)
+                }
             }
         }
         networkCallback = callback

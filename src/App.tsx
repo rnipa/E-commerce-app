@@ -7,6 +7,12 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { PosView, type PosPaymentType } from './components/PosView';
 import { StorefrontView } from './components/StorefrontView';
 import { auth, googleProvider, OWNER_EMAIL } from './lib/firebase';
+import {
+  readCachedCatalog,
+  readCachedLanguage,
+  writeCachedCatalog,
+  writeCachedLanguage,
+} from './lib/cacheStore';
 import { computeOverdueInterestBatch, INTEREST_MIN_BALANCE, todayDhakaIso } from './lib/creditInterest';
 import {
   createOrderDoc,
@@ -73,18 +79,27 @@ export default function App() {
       return false;
     }
   });
+  const [cachedSnapshot] = useState(() => readCachedCatalog());
   const [workspace, setWorkspace] = useState<AppWorkspace>('storefront');
-  const [lang, setLang] = useState<Language>('bn');
+  const [lang, setLang] = useState<Language>(() => readCachedLanguage());
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
-  // Public catalog state
-  const [settings, setSettings] = useState<BusinessSettings>(DEFAULT_SETTINGS);
-  const [products, setProducts] = useState<Product[]>(INITIAL_PRODUCTS);
-  const [zones, setZones] = useState<DeliveryZone[]>(INITIAL_DELIVERY_ZONES);
-  const [coupons, setCoupons] = useState<Coupon[]>(INITIAL_COUPONS);
+  // Public catalog state (instant 0ms hydration from cached real data when available)
+  const [settings, setSettings] = useState<BusinessSettings>(
+    () => cachedSnapshot?.settings || DEFAULT_SETTINGS
+  );
+  const [products, setProducts] = useState<Product[]>(
+    () => (cachedSnapshot?.products.length ? cachedSnapshot.products : INITIAL_PRODUCTS)
+  );
+  const [zones, setZones] = useState<DeliveryZone[]>(
+    () => (cachedSnapshot?.zones.length ? cachedSnapshot.zones : INITIAL_DELIVERY_ZONES)
+  );
+  const [coupons, setCoupons] = useState<Coupon[]>(
+    () => (cachedSnapshot?.coupons.length ? cachedSnapshot.coupons : INITIAL_COUPONS)
+  );
   const [integrations, setIntegrations] = useState<IntegrationState[]>([]);
-  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(!cachedSnapshot);
 
   // Cart persistence
   const [cart, setCart] = useState<CartItem[]>(() => {
@@ -125,6 +140,10 @@ export default function App() {
   }, [cart]);
 
   useEffect(() => {
+    writeCachedLanguage(lang);
+  }, [lang]);
+
+  useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthReady(true);
@@ -133,13 +152,19 @@ export default function App() {
   }, []);
 
   const fetchPublicCatalog = () => {
-    setCatalogLoading(true);
+    if (!readCachedCatalog()) setCatalogLoading(true);
     loadPublicCatalog()
       .then((res) => {
         setProducts(res.products);
         setZones(res.zones);
         setCoupons(res.coupons);
         setSettings(res.settings);
+        writeCachedCatalog({
+          products: res.products,
+          zones: res.zones,
+          coupons: res.coupons,
+          settings: res.settings,
+        });
       })
       .finally(() => setCatalogLoading(false));
   };

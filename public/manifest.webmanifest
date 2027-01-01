@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "RUBAIYA PHARMACY — রুবিয়া ফার্মেসি",
+  "short_name": "Rubaiya",
+  "description": "Fast online pharmacy storefront, order tracking, and POS ecosystem for RUBAIYA PHARMACY, Bangladesh.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#064030",
+  "theme_color": "#064030",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
