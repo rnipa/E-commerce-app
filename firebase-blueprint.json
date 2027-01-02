@@ -216,7 +216,9 @@
         "subtotal": { "type": "number" },
         "deliveryCharge": { "type": "number" },
         "couponDiscount": { "type": "number" },
-        "grandTotal": { "type": "number" }
+        "grandTotal": { "type": "number" },
+        "isGuest": { "type": "boolean" },
+        "authMethod": { "type": "string", "enum": ["google", "phone", "email", "guest"] }
       },
       "required": ["orderNumber", "customerUid", "customerName", "channel", "status", "paymentMethod", "paymentStatus", "grandTotal"]
     },
@@ -322,6 +324,38 @@
         "phone": { "type": "string", "maxLength": 40 }
       },
       "required": ["uid", "email"]
+    },
+    "SupportThread": {
+      "title": "Support Thread",
+      "description": "Private customer-to-pharmacy live support chat conversation",
+      "type": "object",
+      "properties": {
+        "customerUid": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "authMethod": { "type": "string", "enum": ["google", "phone", "email", "guest"] },
+        "status": { "type": "string", "enum": ["bot", "waiting_agent", "agent_active", "resolved"] },
+        "lastMessage": { "type": "string", "maxLength": 400 },
+        "lastSender": { "type": "string", "enum": ["customer", "bot", "agent"] },
+        "unreadByAdmin": { "type": "number" },
+        "unreadByCustomer": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["customerUid", "customerName", "status", "lastMessage", "lastSender", "unreadByAdmin", "unreadByCustomer", "createdAt", "updatedAt"]
+    },
+    "SupportMessage": {
+      "title": "Support Message",
+      "description": "Single message inside a private customer support thread",
+      "type": "object",
+      "properties": {
+        "sender": { "type": "string", "enum": ["customer", "bot", "agent"] },
+        "senderName": { "type": "string", "maxLength": 120 },
+        "text": { "type": "string", "maxLength": 1200 },
+        "quickAction": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["sender", "senderName", "text", "createdAt"]
     }
   },
   "firestore": {
@@ -351,6 +385,8 @@
     "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Private user profile" },
     "/users/{userId}/addresses/{addressId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User saved delivery addresses" },
     "/users/{userId}/saved/{productId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "User saved wishlist products" },
-    "/admins/{adminUid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Admin registry" }
+    "/admins/{adminUid}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Admin registry" },
+    "/supportThreads/{threadId}": { "schema": { "$ref": "#/entities/SupportThread" }, "description": "Private customer support conversations" },
+    "/supportThreads/{threadId}/messages/{messageId}": { "schema": { "$ref": "#/entities/SupportMessage" }, "description": "Real-time messages inside a support thread" }
   }
 }

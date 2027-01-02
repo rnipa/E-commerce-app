@@ -1,6 +1,14 @@
-import { useState } from 'react';
-import { CheckCircle2, ArrowLeft } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CheckCircle2, ArrowLeft, ChevronDown, ChevronUp, ExternalLink, MapPin, UserCheck } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import {
+  bengaliToAsciiDigits,
+  continueAsGuest,
+  detectAuthMethod,
+  formatAuthError,
+  getFriendlyUserInfo,
+  normalizeBdPhone,
+} from '../lib/customerAuth';
 import { BANGLADESH_DIVISIONS, formatBDT, formatDateDhaka, t } from '../lib/i18n';
 import { createOrderDoc } from '../lib/firestoreStore';
 import type {
@@ -14,6 +22,8 @@ import type {
   Order,
   PaymentMethod,
 } from '../lib/types';
+import { CustomerAuthPanel } from './CustomerAuthPanel';
+import { LiveLocationPicker, type LiveLocationResult } from './LiveLocationPicker';
 
 interface CheckoutViewProps {
   lang: Language;
@@ -23,7 +33,8 @@ interface CheckoutViewProps {
   zones: DeliveryZone[];
   appliedCoupon: Coupon | null;
   integrations: IntegrationState[];
-  onSignIn: () => void;
+  onSignIn: () => Promise<void> | void;
+  onAuthChanged?: () => void;
   onOrderCreated: (order: Order) => void;
   onBackToShop: () => void;
 }
@@ -37,13 +48,15 @@ export function CheckoutView({
   appliedCoupon,
   integrations,
   onSignIn,
+  onAuthChanged,
   onOrderCreated,
   onBackToShop,
 }: CheckoutViewProps) {
+  const userInfo = getFriendlyUserInfo(user);
   const [step, setStep] = useState<1 | 2 | 3 | 4 | 5 | 6>(1);
-  const [customerName, setCustomerName] = useState(user?.displayName || '');
-  const [customerPhone, setCustomerPhone] = useState('');
-  const [customerEmail, setCustomerEmail] = useState(user?.email || '');
+  const [customerName, setCustomerName] = useState(userInfo.name);
+  const [customerPhone, setCustomerPhone] = useState(userInfo.phone);
+  const [customerEmail, setCustomerEmail] = useState(userInfo.email);
   const [division, setDivision] = useState('Dhaka');
   const [district, setDistrict] = useState('Dhaka');
   const [upazila, setUpazila] = useState('Dhanmondi');
@@ -56,7 +69,50 @@ export function CheckoutView({
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(settings.codEnabled ? 'cod' : 'store_pickup');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [stepError, setStepError] = useState('');
+  const [showAuthPanel, setShowAuthPanel] = useState(false);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [guestUpgraded, setGuestUpgraded] = useState(false);
+  const [liveLocation, setLiveLocation] = useState<{
+    latitude: number;
+    longitude: number;
+    mapsUrl: string;
+    formattedLocation: string;
+  } | null>(null);
+
+  const handleLiveLocationSelect = (res: LiveLocationResult) => {
+    setLiveLocation({
+      latitude: res.latitude,
+      longitude: res.longitude,
+      mapsUrl: res.mapsUrl,
+      formattedLocation: res.formattedAddress,
+    });
+    if (res.division) {
+      const divMatch = Object.keys(BANGLADESH_DIVISIONS).find(
+        (d) => d.toLowerCase() === res.division.toLowerCase() || res.division.toLowerCase().includes(d.toLowerCase())
+      );
+      if (divMatch) {
+        setDivision(divMatch);
+        const distList = BANGLADESH_DIVISIONS[divMatch] || [];
+        const distMatch = distList.find(
+          (d) => d.toLowerCase() === res.district.toLowerCase() || res.district.toLowerCase().includes(d.toLowerCase())
+        );
+        if (distMatch) setDistrict(distMatch);
+      }
+    }
+    if (res.upazila) setUpazila(res.upazila);
+    if (res.area) setArea(res.area);
+    if (res.formattedAddress) setFullAddress(res.formattedAddress);
+  };
+
+  // Sync user profile fields cleanly when user signs in mid-checkout
+  useEffect(() => {
+    const info = getFriendlyUserInfo(user);
+    if (info.name && !customerName) setCustomerName(info.name);
+    if (info.phone && !customerPhone) setCustomerPhone(info.phone);
+    if (info.email && !customerEmail) setCustomerEmail(info.email);
+    if (user && !user.isAnonymous) setShowAuthPanel(false);
+  }, [user]);
 
   const hasRxItems = cart.some((c) => c.product.rxRequired);
   const gatewayConfigured = integrations.some((i) => i.category === 'payment' && i.configured);
@@ -89,16 +145,15 @@ export function CheckoutView({
 
   const handlePlaceOrder = async () => {
     setError('');
-    if (!user) {
-      setError(t(lang, 'অর্ডার সম্পন্ন করতে অনুগ্রহ করে প্রথমে Google দিয়ে সাইন ইন করুন।', 'Please sign in with Google to place your order.'));
-      return;
-    }
-    if (!customerName.trim() || customerPhone.trim().length < 6) {
+    const cleanPhone = normalizeBdPhone(customerPhone) || bengaliToAsciiDigits(customerPhone).trim();
+    if (!customerName.trim() || cleanPhone.length < 6) {
       setError(t(lang, 'সঠিক নাম ও মোবাইল নম্বর দিন।', 'Please enter a valid name and mobile number.'));
+      setStep(1);
       return;
     }
     if (deliveryMethod !== 'store_pickup' && !fullAddress.trim()) {
       setError(t(lang, 'ডেলিভারির সম্পূর্ণ ঠিকানা দিন।', 'Please enter the full delivery address.'));
+      setStep(2);
       return;
     }
     if (paymentMethod === 'gateway' && !gatewayConfigured) {
@@ -108,15 +163,21 @@ export function CheckoutView({
 
     setSubmitting(true);
     try {
+      // If customer has not signed in, automatically start a Guest session so ordering is effortless!
+      const activeUser = user || (await continueAsGuest());
+      const authMethod = detectAuthMethod(activeUser) || 'guest';
+      const isGuest = authMethod === 'guest';
+      const safeEmail = getFriendlyUserInfo(activeUser).email;
+
       const id = `ord-${Date.now()}`;
       const orderNumber = `RP-${new Date().getFullYear()}-${String(Date.now()).slice(-6)}`;
       const order: Order = {
         id,
         orderNumber,
-        customerUid: user.uid,
+        customerUid: activeUser.uid,
         customerName: customerName.trim(),
-        customerPhone: customerPhone.trim(),
-        customerEmail: customerEmail.trim() || user.email || '',
+        customerPhone: cleanPhone,
+        customerEmail: customerEmail.trim() || safeEmail || '',
         channel: 'web',
         status: 'Pending',
         deliveryMethod,
@@ -131,7 +192,17 @@ export function CheckoutView({
                 area: area.trim(),
                 fullAddress: fullAddress.trim(),
                 landmark: landmark.trim(),
-                phone: customerPhone.trim(),
+                phone: cleanPhone,
+                ...(liveLocation
+                  ? {
+                      latitude: liveLocation.latitude,
+                      longitude: liveLocation.longitude,
+                      mapsUrl: liveLocation.mapsUrl,
+                      ...(liveLocation.formattedLocation
+                        ? { formattedLocation: liveLocation.formattedLocation }
+                        : {}),
+                    }
+                  : {}),
               },
         paymentMethod,
         paymentStatus: 'pending',
@@ -155,14 +226,32 @@ export function CheckoutView({
         deliveryCharge,
         grandTotal,
         rxNote: rxNote.trim(),
+        isGuest,
+        authMethod,
         createdAt: new Date().toISOString(),
       };
       await createOrderDoc(order);
+      if (isGuest) {
+        try {
+          const raw = localStorage.getItem('rp_guest_orders_v1');
+          const prev = raw ? (JSON.parse(raw) as string[]) : [];
+          const next = [order.orderNumber, ...prev.filter((x) => x !== order.orderNumber)].slice(0, 10);
+          localStorage.setItem('rp_guest_orders_v1', JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
       setConfirmedOrder(order);
       setStep(6);
+      onAuthChanged?.();
       onOrderCreated(order);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to place order.');
+      const code = (err as { code?: string } | null)?.code || '';
+      if (code.startsWith('auth/')) {
+        setError(formatAuthError(err, lang));
+      } else {
+        setError(err instanceof Error ? err.message : 'Failed to place order.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -205,6 +294,21 @@ export function CheckoutView({
             )}
           </p>
 
+          {confirmedOrder.deliveryAddress?.mapsUrl && (
+            <div className="mt-4">
+              <a
+                href={confirmedOrder.deliveryAddress.mapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#064030] bg-[#EEF7F3] border border-[#C6E3D7] rounded-lg hover:bg-[#DCF2E9]"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                {t(lang, 'সংরক্ষিত লাইভ লোকেশন দেখুন', 'View Attached Live Location')}
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
+          )}
+
           <div className="mt-6 flex items-center justify-center gap-3">
             <button
               type="button"
@@ -215,6 +319,34 @@ export function CheckoutView({
             </button>
           </div>
         </div>
+
+        {/* Optional one-step account creation for guest shoppers so they keep their order history */}
+        {confirmedOrder.isGuest && !guestUpgraded && (
+          <div className="mt-6">
+            <CustomerAuthPanel
+              lang={lang}
+              upgradeMode
+              initialName={confirmedOrder.customerName}
+              initialPhone={confirmedOrder.customerPhone}
+              initialEmail={confirmedOrder.customerEmail}
+              supportPhone={settings.phone}
+              onSuccess={() => {
+                setGuestUpgraded(true);
+                onAuthChanged?.();
+              }}
+            />
+          </div>
+        )}
+
+        {guestUpgraded && (
+          <div className="mt-6 p-4 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-center text-sm font-semibold text-[#047857]">
+            {t(
+              lang,
+              'আপনার অ্যাকাউন্ট তৈরি হয়েছে! এই অর্ডারসহ সব অর্ডার এখন "অ্যাকাউন্ট" পেজে সংরক্ষিত থাকবে।',
+              'Account saved! This order and future orders are now linked to your account.'
+            )}
+          </div>
+        )}
       </div>
     );
   }
@@ -253,18 +385,52 @@ export function CheckoutView({
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 items-start">
         <div className="lg:col-span-2 bg-white border border-[#DCE5E1] rounded-xl p-6 space-y-5">
-          {!user && (
-            <div className="p-4 bg-[#EBF5F1] rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <p className="text-sm text-[#13221D]">
-                {t(lang, 'অর্ডার সংরক্ষণ ও ট্র্যাক করতে Google দিয়ে সাইন ইন করুন।', 'Sign in with Google to place and track your order.')}
-              </p>
-              <button
-                type="button"
-                onClick={onSignIn}
-                className="px-4 py-2 text-sm font-medium text-white bg-[#0B6B4F] rounded-lg whitespace-nowrap shrink-0"
-              >
-                {t(lang, 'সাইন ইন করুন', 'Sign in')}
-              </button>
+          {(!user || user.isAnonymous) && (
+            <div className="border border-[#C6E3D7] bg-[#EEF7F3] rounded-xl overflow-hidden">
+              <div className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <UserCheck className="w-5 h-5 text-[#0B6E52] shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-[#064030]">
+                      {user?.isAnonymous
+                        ? t(lang, 'গেস্ট হিসেবে অর্ডার করছেন', 'Ordering as Guest')
+                        : t(lang, 'অ্যাকাউন্ট ছাড়াই সরাসরি অর্ডার করতে পারেন!', 'Order Directly as Guest — No Account Needed!')}
+                    </p>
+                    <p className="text-xs text-[#4C635A] mt-0.5">
+                      {t(
+                        lang,
+                        'নিচে শুধু নাম, মোবাইল নম্বর ও ঠিকানা লিখে অর্ডার করুন। আগে অ্যাকাউন্ট থাকলে ডানপাশে ক্লিক করে লগইন করুন।',
+                        'Simply enter your name, phone, and address below. Already have an account? Log in with Phone, Email, or Google.'
+                      )}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAuthPanel((v) => !v)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#064030] bg-white border border-[#C6E3D7] rounded-lg hover:bg-[#F7F9F8] whitespace-nowrap shrink-0"
+                >
+                  {showAuthPanel ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                  {t(lang, 'লগইন / অ্যাকাউন্ট', 'Log in / Sign up')}
+                </button>
+              </div>
+              {showAuthPanel && (
+                <div className="p-4 bg-white border-t border-[#C6E3D7]">
+                  <CustomerAuthPanel
+                    lang={lang}
+                    compact
+                    supportPhone={settings.phone}
+                    initialName={customerName}
+                    initialPhone={customerPhone}
+                    initialEmail={customerEmail}
+                    onGoogleSignIn={onSignIn}
+                    onSuccess={() => {
+                      setShowAuthPanel(false);
+                      onAuthChanged?.();
+                    }}
+                  />
+                </div>
+              )}
             </div>
           )}
 
@@ -276,29 +442,52 @@ export function CheckoutView({
                   <label className="block text-xs font-medium text-[#4F635B] mb-1">{t(lang, 'পূর্ণ নাম *', 'Full Name *')}</label>
                   <input
                     value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[#DCE5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B6B4F]"
+                    onChange={(e) => {
+                      setCustomerName(e.target.value);
+                      setStepError('');
+                    }}
+                    placeholder={t(lang, 'যেমন: মো. রহিম', 'e.g., Md. Rahim')}
+                    className="w-full px-3 py-2.5 text-sm border border-[#DCE5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B6B4F]"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-[#4F635B] mb-1">{t(lang, 'মোবাইল নম্বর *', 'Mobile Number *')}</label>
                   <input
+                    type="tel"
+                    inputMode="tel"
                     value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    placeholder="01XXXXXXXXX"
-                    className="w-full px-3 py-2 text-sm border border-[#DCE5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B6B4F]"
+                    onChange={(e) => {
+                      setCustomerPhone(bengaliToAsciiDigits(e.target.value));
+                      setStepError('');
+                    }}
+                    placeholder="017XXXXXXXX"
+                    className="w-full px-3 py-2.5 text-sm border border-[#DCE5E1] rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-[#0B6B4F]"
                   />
                 </div>
               </div>
               <div>
                 <label className="block text-xs font-medium text-[#4F635B] mb-1">{t(lang, 'ইমেইল (ঐচ্ছিক)', 'Email (optional)')}</label>
                 <input
+                  type="email"
                   value={customerEmail}
                   onChange={(e) => setCustomerEmail(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-[#DCE5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B6B4F]"
+                  className="w-full px-3 py-2.5 text-sm border border-[#DCE5E1] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B6B4F]"
                 />
               </div>
-              <button type="button" onClick={() => setStep(2)} className="px-5 py-2.5 text-sm font-medium text-white bg-[#0B6B4F] rounded-lg">
+              {stepError && <p className="text-xs text-[#B91C1C] font-medium">{stepError}</p>}
+              <button
+                type="button"
+                onClick={() => {
+                  const clean = normalizeBdPhone(customerPhone) || bengaliToAsciiDigits(customerPhone).trim();
+                  if (!customerName.trim() || clean.length < 6) {
+                    setStepError(t(lang, 'পরবর্তী ধাপে যেতে সঠিক নাম ও মোবাইল নম্বর দিন।', 'Enter a valid name and mobile number to continue.'));
+                    return;
+                  }
+                  setStepError('');
+                  setStep(2);
+                }}
+                className="px-5 py-2.5 text-sm font-medium text-white bg-[#0B6B4F] rounded-lg"
+              >
                 {t(lang, 'পরবর্তী ধাপ', 'Next Step')}
               </button>
             </div>
@@ -307,6 +496,12 @@ export function CheckoutView({
           {step === 2 && (
             <div className="space-y-4">
               <h2 className="text-lg font-semibold">{t(lang, 'ডেলিভারি ঠিকানা', 'Delivery Address')}</h2>
+              <LiveLocationPicker
+                lang={lang}
+                value={liveLocation}
+                onSelect={handleLiveLocationSelect}
+                onClear={() => setLiveLocation(null)}
+              />
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-xs font-medium text-[#4F635B] mb-1">{t(lang, 'বিভাগ', 'Division')}</label>
@@ -500,6 +695,21 @@ export function CheckoutView({
                   <strong className="text-[#13221D]">{t(lang, 'ডেলিভারি:', 'Delivery:')}</strong>{' '}
                   {deliveryMethod === 'store_pickup' ? settings.storePickupAddress : `${fullAddress}, ${upazila}, ${district}, ${division}`}
                 </p>
+                {deliveryMethod !== 'store_pickup' && liveLocation && (
+                  <p className="flex items-center gap-2 text-xs text-[#064030] bg-[#EEF7F3] px-2.5 py-1.5 rounded-lg w-fit">
+                    <MapPin className="w-3.5 h-3.5 text-[#0B6E52]" />
+                    <span>{t(lang, 'লাইভ GPS পিন সংযুক্ত', 'Live GPS Pin Attached')}</span>
+                    <a
+                      href={liveLocation.mapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 underline font-semibold text-[#0B6E52]"
+                    >
+                      {t(lang, 'ম্যাপ', 'Map')}
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  </p>
+                )}
                 <p><strong className="text-[#13221D]">{t(lang, 'পেমেন্ট:', 'Payment:')}</strong> {paymentMethod.toUpperCase()}</p>
               </div>
               {error && <p className="text-sm text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-lg p-3">{error}</p>}

@@ -4,19 +4,35 @@ import {
   doc,
   getDocFromServer,
   initializeFirestore,
+  memoryLocalCache,
   persistentLocalCache,
   persistentMultipleTabManager,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+function createLocalCache() {
+  try {
+    if (typeof window !== 'undefined' && 'indexedDB' in window) {
+      return persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      });
+    }
+  } catch {
+    // Fall back to in-memory cache if IndexedDB is blocked in a restricted iframe/browser context
+  }
+  return memoryLocalCache();
+}
+
 export const db = initializeFirestore(
   app,
   {
-    experimentalAutoDetectLongPolling: true,
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager(),
-    }),
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: {
+      timeoutSeconds: 20,
+    },
+    localCache: createLocalCache(),
   },
   firebaseConfig.firestoreDatabaseId
 );
@@ -77,13 +93,35 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
+  const probe = () => getDocFromServer(doc(db, 'test', 'connection'));
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await probe();
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+    const isOfflineErr =
+      error instanceof Error && error.message.toLowerCase().includes('the client is offline');
+    if (!isOfflineErr) {
+      // Any server-side response (e.g. permission-denied) confirms Firestore is reachable
+      return;
+    }
+    // Wait briefly and retry once to avoid false alarms from transient proxy/reload latency
+    await new Promise((resolve) => setTimeout(resolve, 2500));
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      return;
+    }
+    try {
+      await probe();
+    } catch (retryError) {
+      if (
+        retryError instanceof Error &&
+        retryError.message.toLowerCase().includes('the client is offline')
+      ) {
+        console.warn('Firestore backend temporarily unreachable; operating from local cache until connection resumes.');
+      }
     }
   }
 }
 
-testConnection();
+void testConnection();

@@ -57,7 +57,9 @@ service cloud.firestore {
         && (!('customerEmail' in data) || (data.customerEmail is string && data.customerEmail.size() <= 120))
         && (!('deliveryAddress' in data) || data.deliveryAddress is map)
         && (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 40))
-        && (!('rxNote' in data) || (data.rxNote is string && data.rxNote.size() <= 500));
+        && (!('rxNote' in data) || (data.rxNote is string && data.rxNote.size() <= 500))
+        && (!('isGuest' in data) || data.isGuest is bool)
+        && (!('authMethod' in data) || data.authMethod in ['google', 'phone', 'email', 'guest']);
     }
 
     function isValidUserProfile(data, userId) {
@@ -91,6 +93,62 @@ service cloud.firestore {
         && data.totalCredit is number && data.totalCredit >= 0
         && data.totalDebit == data.totalCredit
         && data.status == 'posted';
+    }
+
+    function isValidSupportThreadCreate(data) {
+      return data.keys().hasAll([
+          'customerUid', 'customerName', 'status', 'lastMessage',
+          'lastSender', 'unreadByAdmin', 'unreadByCustomer', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'customerUid', 'customerName', 'customerPhone', 'authMethod',
+          'status', 'lastMessage', 'lastSender', 'unreadByAdmin',
+          'unreadByCustomer', 'createdAt', 'updatedAt'
+        ])
+        && data.customerUid is string && data.customerUid == request.auth.uid && data.customerUid.size() <= 128
+        && data.customerName is string && data.customerName.size() > 0 && data.customerName.size() <= 120
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
+        && (!('authMethod' in data) || data.authMethod in ['google', 'phone', 'email', 'guest'])
+        && data.status in ['bot', 'waiting_agent']
+        && data.lastMessage is string && data.lastMessage.size() <= 400
+        && data.lastSender in ['customer', 'bot']
+        && data.unreadByAdmin is number && data.unreadByAdmin >= 0 && data.unreadByAdmin <= 10000
+        && data.unreadByCustomer is number && data.unreadByCustomer >= 0 && data.unreadByCustomer <= 10000
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidSupportThreadUpdate(data) {
+      return data.keys().hasAll([
+          'customerUid', 'customerName', 'status', 'lastMessage',
+          'lastSender', 'unreadByAdmin', 'unreadByCustomer', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'customerUid', 'customerName', 'customerPhone', 'authMethod',
+          'status', 'lastMessage', 'lastSender', 'unreadByAdmin',
+          'unreadByCustomer', 'createdAt', 'updatedAt'
+        ])
+        && data.customerUid is string && data.customerUid.size() <= 128
+        && data.customerName is string && data.customerName.size() > 0 && data.customerName.size() <= 120
+        && (!('customerPhone' in data) || (data.customerPhone is string && data.customerPhone.size() <= 40))
+        && (!('authMethod' in data) || data.authMethod in ['google', 'phone', 'email', 'guest'])
+        && data.status in ['bot', 'waiting_agent', 'agent_active', 'resolved']
+        && data.lastMessage is string && data.lastMessage.size() <= 400
+        && data.lastSender in ['customer', 'bot', 'agent']
+        && data.unreadByAdmin is number && data.unreadByAdmin >= 0 && data.unreadByAdmin <= 10000
+        && data.unreadByCustomer is number && data.unreadByCustomer >= 0 && data.unreadByCustomer <= 10000
+        && data.createdAt is string && data.createdAt.size() <= 40
+        && data.updatedAt is string && data.updatedAt.size() <= 40;
+    }
+
+    function isValidSupportMessage(data) {
+      return data.keys().hasAll(['sender', 'senderName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['sender', 'senderName', 'text', 'quickAction', 'createdAt'])
+        && data.sender in ['customer', 'bot', 'agent']
+        && data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 120
+        && data.text is string && data.text.size() > 0 && data.text.size() <= 1200
+        && (!('quickAction' in data) || (data.quickAction is string && data.quickAction.size() <= 80))
+        && data.createdAt is string && data.createdAt.size() <= 40;
     }
 
     // Public catalog & settings
@@ -227,7 +285,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (isSignedIn() && existing().customerUid == request.auth.uid);
       allow create: if isValidId(orderId) && (
         isAdmin() ||
-        (isVerified() && isValidOrderCreate(incoming()))
+        (isSignedIn() && isValidOrderCreate(incoming()))
       );
       allow update: if isValidId(orderId) && isAdmin();
       allow delete: if isValidId(orderId) && isAdmin();
@@ -273,6 +331,55 @@ service cloud.firestore {
       allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
       allow list: if isAdmin();
       allow write: if isAdmin() && isValidId(adminUid);
+    }
+
+    // Private in-house customer support live chat (zero third-party services)
+    match /supportThreads/{threadId} {
+      allow get: if isValidId(threadId) && (
+        isAdmin() ||
+        (isSignedIn() && (
+          threadId == 't_' + request.auth.uid ||
+          (resource != null && existing().customerUid == request.auth.uid)
+        ))
+      );
+      allow list: if isAdmin() || (isSignedIn() && existing().customerUid == request.auth.uid);
+      allow create: if isValidId(threadId) && isSignedIn() && isValidSupportThreadCreate(incoming());
+      allow update: if isValidId(threadId) && isValidSupportThreadUpdate(incoming()) && (
+        isAdmin() ||
+        (
+          isSignedIn()
+          && existing().customerUid == request.auth.uid
+          && incoming().customerUid == existing().customerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'customerName', 'customerPhone', 'authMethod', 'status',
+            'lastMessage', 'lastSender', 'unreadByAdmin', 'unreadByCustomer', 'updatedAt'
+          ])
+          && (incoming().status in ['bot', 'waiting_agent'] || incoming().status == existing().status)
+          && (incoming().lastSender in ['customer', 'bot'] || incoming().lastSender == existing().lastSender)
+        )
+      );
+      allow delete: if isValidId(threadId) && isAdmin();
+
+      match /messages/{messageId} {
+        allow get: if isValidId(threadId) && isValidId(messageId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/supportThreads/$(threadId)).data.customerUid == request.auth.uid)
+        );
+        allow list: if isValidId(threadId) && (
+          isAdmin() ||
+          (isSignedIn() && get(/databases/$(database)/documents/supportThreads/$(threadId)).data.customerUid == request.auth.uid)
+        );
+        allow create: if isValidId(threadId) && isValidId(messageId) && isValidSupportMessage(incoming()) && (
+          isAdmin() ||
+          (
+            isSignedIn()
+            && get(/databases/$(database)/documents/supportThreads/$(threadId)).data.customerUid == request.auth.uid
+            && incoming().sender in ['customer', 'bot']
+          )
+        );
+        allow update, delete: if isValidId(threadId) && isValidId(messageId) && isAdmin();
+      }
     }
   }
 }

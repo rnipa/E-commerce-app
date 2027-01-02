@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BarChart3,
@@ -7,15 +7,16 @@ import {
   Calculator,
   Database,
   Download,
+  FileScan,
   FileSpreadsheet,
+  Headphones,
   ImagePlus,
   LayoutDashboard,
-  MessageCircle,
+  MapPin,
   MessageSquare,
   Package,
   Pencil,
   Percent,
-  Phone,
   Plug,
   Plus,
   Printer,
@@ -33,11 +34,26 @@ import {
   Warehouse,
 } from 'lucide-react';
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { getCustomerInterestStatus, INTEREST_MIN_BALANCE, todayDhakaIso } from '../lib/creditInterest';
+import {
+  CUSTOMER_RATING_META,
+  getCustomerInterestStatus,
+  INTEREST_MIN_BALANCE,
+  todayDhakaIso,
+} from '../lib/creditInterest';
 import { exportCsv, exportJsonBackup, importCsvFile, printThermal58mm } from '../lib/exportUtils';
 import { daysUntil, formatBDT, formatDateDhaka, t } from '../lib/i18n';
-import { buildSmsUrl, buildWhatsAppUrl, compressImageFile, isSafeMediaUrl } from '../lib/mediaUtils';
+import { compressImageFile, isSafeMediaUrl } from '../lib/mediaUtils';
+import {
+  buildCustomerTemplateVars,
+  estimateSmsSegments,
+  renderMessageTemplate,
+  resolveMessageTemplate,
+  resolveTemplateLabel,
+  type MessageChannelKind,
+  type MessageTemplateKey,
+} from '../lib/messageTemplates';
 import { INITIAL_CATEGORIES } from '../lib/seedData';
+import { subscribeAllSupportThreads } from '../lib/supportStore';
 import type {
   Account,
   AuditLog,
@@ -49,6 +65,7 @@ import type {
   CreditRequest,
   Customer,
   CustomerLedgerEntry,
+  CustomerRating,
   DeliveryZone,
   Expense,
   IntegrationState,
@@ -64,11 +81,20 @@ import type {
   ReturnRecord,
   StockMovement,
   Supplier,
+  SupportThread,
 } from '../lib/types';
 import { CashMatchingTab } from './CashMatchingTab';
+import { CustomerDueReportView } from './CustomerDueReportView';
 import { DailySalesTab } from './DailySalesTab';
+import { InvoiceScannerPanel } from './InvoiceScannerPanel';
+import { ManualMessageActions } from './ManualMessageActions';
+import { MessagingCenterTab } from './MessagingCenterTab';
 import { StockManagementTab } from './StockManagementTab';
-import { DEFAULT_RECEIPT_CONFIG, ThermalReceipt58 } from './ThermalReceipt58';
+import { SupportInboxTab } from './SupportInboxTab';
+import { PrinterSetupModal } from './PrinterSetupModal';
+import { SettingsCenterTab } from './SettingsCenterTab';
+import { ThermalReceipt58, getEffectiveReceiptConfig } from './ThermalReceipt58';
+import type { BatchPurchasePayload, BatchPurchaseResult } from '../lib/invoiceMatch';
 
 type AdminTab =
   | 'dashboard'
@@ -84,6 +110,7 @@ type AdminTab =
   | 'receipts'
   | 'integrations'
   | 'messaging'
+  | 'support'
   | 'accounting'
   | 'reports'
   | 'settings';
@@ -146,6 +173,8 @@ interface AdminErpViewProps {
   onRefreshSales: () => Promise<void>;
   onDecideCredit: (req: CreditRequest, approve: boolean) => Promise<void>;
   onCollectDue: (customer: Customer, amount: number) => Promise<void>;
+  onWaiveInterest: (customer: Customer, amount: number, reason: string, resetGracePeriod: boolean) => Promise<void>;
+  onDeleteCustomer: (customerId: string) => Promise<void>;
   onSaveCustomer: (customer: Customer, openingDue?: number) => Promise<void>;
   onRunInterestCheck: () => Promise<{ chargedCustomerCount: number; totalInterestAdded: number }>;
   onSaveSupplier: (supplier: Supplier) => Promise<void>;
@@ -161,6 +190,7 @@ interface AdminErpViewProps {
     paidAmount: number;
     date: string;
   }) => Promise<void>;
+  onRecordBatchPurchase: (payload: BatchPurchasePayload) => Promise<BatchPurchaseResult>;
   onReturnPurchase: (purchase: Purchase) => Promise<void>;
   onSaveCoupon: (coupon: Coupon) => Promise<void>;
   onSaveSettings: (next: BusinessSettings) => Promise<void>;
@@ -306,6 +336,7 @@ export function AdminErpView(props: AdminErpViewProps) {
 
   const [tab, setTab] = useState<AdminTab>('dashboard');
   const [statusMsg, setStatusMsg] = useState('');
+  const [invoiceScannerOpen, setInvoiceScannerOpen] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState(customers[0]?.id || '');
   const [dueCollectAmount, setDueCollectAmount] = useState('');
   const [selectedMonth, setSelectedMonth] = useState(currentMonthDefault);
@@ -319,11 +350,25 @@ export function AdminErpView(props: AdminErpViewProps) {
   const [cOpeningDue, setCOpeningDue] = useState('0');
   const [cInterestRate, setCInterestRate] = useState('0');
   const [cOverdueSince, setCOverdueSince] = useState(() => todayDhakaIso());
+  const [cRating, setCRating] = useState<CustomerRating>('good');
+  const [cBehaviorNote, setCBehaviorNote] = useState('');
   const [cSmsConsent, setCSmsConsent] = useState(true);
   const [cWhatsappConsent, setCWhatsappConsent] = useState(true);
   const [editInterestRate, setEditInterestRate] = useState('0');
   const [editOverdueSince, setEditOverdueSince] = useState('');
   const [editingInterestForId, setEditingInterestForId] = useState('');
+  const [custFilter, setCustFilter] = useState<'all' | 'good' | 'average' | 'bad' | 'due'>('all');
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [profName, setProfName] = useState('');
+  const [profPhone, setProfPhone] = useState('');
+  const [profAddress, setProfAddress] = useState('');
+  const [profCreditLimit, setProfCreditLimit] = useState('');
+  const [profRating, setProfRating] = useState<CustomerRating>('good');
+  const [profNote, setProfNote] = useState('');
+  const [confirmDeleteCustId, setConfirmDeleteCustId] = useState<string | null>(null);
+  const [waiveAmount, setWaiveAmount] = useState('');
+  const [waiveReason, setWaiveReason] = useState('');
+  const [waiveResetClock, setWaiveResetClock] = useState(true);
 
   // Add Supplier form state
   const [sName, setSName] = useState('');
@@ -370,12 +415,23 @@ export function AdminErpView(props: AdminErpViewProps) {
   const [expDesc, setExpDesc] = useState('');
   const [expAmount, setExpAmount] = useState('');
 
-  // Messaging form state
-  const [msgChannel, setMsgChannel] = useState<'sms' | 'whatsapp'>('sms');
-  const [msgPhone, setMsgPhone] = useState('');
-  const [msgTemplate, setMsgTemplate] = useState('order_confirmation');
-  const [msgBody, setMsgBody] = useState('');
-  const [msgConsent, setMsgConsent] = useState(true);
+  // Customer reminder composer state (zero-gateway manual SMS / Google Messages / WhatsApp)
+  const [custMsgTemplate, setCustMsgTemplate] = useState<MessageTemplateKey>('due_reminder');
+  const [custMsgChannel, setCustMsgChannel] = useState<MessageChannelKind>('sms');
+  const [custMsgLang, setCustMsgLang] = useState<Language>(lang);
+  const [custSmsCustom, setCustSmsCustom] = useState<string | null>(null);
+  const [custWaCustom, setCustWaCustom] = useState<string | null>(null);
+  const [custSubTab, setCustSubTab] = useState<'profiles' | 'report'>('profiles');
+  const [ledgerTypeFilter, setLedgerTypeFilter] = useState<'all' | 'payments' | 'debits'>('all');
+  const [lastCollectedPayment, setLastCollectedPayment] = useState<{
+    customerId: string;
+    customerName: string;
+    phone: string;
+    amount: number;
+    prevBalance: number;
+    remainingBalance: number;
+    date: string;
+  } | null>(null);
 
   // Coupon form state
   const [cpnCode, setCpnCode] = useState('');
@@ -384,29 +440,58 @@ export function AdminErpView(props: AdminErpViewProps) {
 
   // Settings & Receipt Designer state
   const [draftSettings, setDraftSettings] = useState<BusinessSettings>(settings);
-  const [draftReceipt, setDraftReceipt] = useState<ReceiptConfig>({
-    ...DEFAULT_RECEIPT_CONFIG,
-    ...(settings.receiptConfig || {}),
-  });
+  const [draftReceipt, setDraftReceipt] = useState<ReceiptConfig>(() =>
+    getEffectiveReceiptConfig(settings)
+  );
   const [previewLang, setPreviewLang] = useState<Language>(lang);
+  const [printerSetupOpen, setPrinterSetupOpen] = useState(false);
 
-  const navItems: { id: AdminTab; label: string; icon: typeof LayoutDashboard }[] = [
-    { id: 'dashboard', label: t(lang, 'ড্যাশবোর্ড', 'Dashboard'), icon: LayoutDashboard },
-    { id: 'cash-matching', label: t(lang, 'ক্যাশ ম্যাচিং', 'Cash Matching'), icon: Calculator },
-    { id: 'daily-sales', label: t(lang, 'ডেইলি সেলস হিস্ট্রি', 'Daily Sales History'), icon: Receipt },
-    { id: 'stock', label: t(lang, 'স্টক ম্যানেজমেন্ট', 'Stock'), icon: Warehouse },
-    { id: 'products', label: t(lang, 'পণ্য ও মিডিয়া', 'Products'), icon: Package },
-    { id: 'batches', label: t(lang, 'ব্যাচ ও মেয়াদ', 'Batches & Expiry'), icon: Boxes },
-    { id: 'suppliers', label: t(lang, 'সাপ্লায়ার ও ক্রয়', 'Suppliers'), icon: Truck },
-    { id: 'orders', label: t(lang, 'অনলাইন অর্ডার', 'Online Orders'), icon: ShoppingCart },
-    { id: 'customers', label: t(lang, 'গ্রাহক ও লেজার', 'Customers & Due'), icon: Users },
-    { id: 'promotions', label: t(lang, 'কুপন ও ডেলিভারি', 'Promos & Zones'), icon: Tag },
-    { id: 'receipts', label: t(lang, 'রশিদ ডিজাইন (58mm)', 'Receipt Designer'), icon: Printer },
-    { id: 'integrations', label: t(lang, 'পেমেন্ট ও কুরিয়ার', 'Gateways & Couriers'), icon: Plug },
-    { id: 'messaging', label: t(lang, 'SMS ও WhatsApp', 'Messaging'), icon: MessageSquare },
-    { id: 'accounting', label: t(lang, 'ডাবল-এন্ট্রি হিসাব', 'Accounting'), icon: BookOpen },
-    { id: 'reports', label: t(lang, 'রিপোর্ট ও CSV', 'Reports'), icon: BarChart3 },
-    { id: 'settings', label: t(lang, 'লোগো, ব্যানার ও সেটিংস', 'Branding & Settings'), icon: Settings },
+  useEffect(() => {
+    setDraftSettings(settings);
+    setDraftReceipt(getEffectiveReceiptConfig(settings));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settings.updatedAt]);
+
+  const [supportThreads, setSupportThreads] = useState<SupportThread[]>([]);
+  useEffect(() => {
+    if (!isAdmin) {
+      setSupportThreads([]);
+      return;
+    }
+    const unsub = subscribeAllSupportThreads(
+      (rows) => setSupportThreads(rows),
+      () => null
+    );
+    return () => unsub();
+  }, [isAdmin]);
+  const unreadSupportCount = useMemo(
+    () => supportThreads.reduce((sum, th) => sum + (th.unreadByAdmin || 0), 0),
+    [supportThreads]
+  );
+
+  const menuLabel = (id: string, bn: string, en: string) => {
+    const custom = settings.adminMenuLabels?.[id];
+    return t(lang, custom?.bn?.trim() || bn, custom?.en?.trim() || en);
+  };
+
+  const navItems: { id: AdminTab; label: string; icon: typeof LayoutDashboard; badge?: number }[] = [
+    { id: 'dashboard', label: menuLabel('dashboard', 'ড্যাশবোর্ড', 'Dashboard'), icon: LayoutDashboard },
+    { id: 'cash-matching', label: menuLabel('cash-matching', 'ক্যাশ ম্যাচিং', 'Cash Matching'), icon: Calculator },
+    { id: 'daily-sales', label: menuLabel('daily-sales', 'ডেইলি সেলস হিস্ট্রি', 'Daily Sales History'), icon: Receipt },
+    { id: 'stock', label: menuLabel('stock', 'স্টক ম্যানেজমেন্ট', 'Stock'), icon: Warehouse },
+    { id: 'products', label: menuLabel('products', 'পণ্য ও মিডিয়া', 'Products'), icon: Package },
+    { id: 'batches', label: menuLabel('batches', 'ব্যাচ ও মেয়াদ', 'Batches & Expiry'), icon: Boxes },
+    { id: 'suppliers', label: menuLabel('suppliers', 'সাপ্লায়ার ও ক্রয়', 'Suppliers'), icon: Truck },
+    { id: 'orders', label: menuLabel('orders', 'অনলাইন অর্ডার', 'Online Orders'), icon: ShoppingCart },
+    { id: 'customers', label: menuLabel('customers', 'গ্রাহক ও লেজার', 'Customers & Due'), icon: Users },
+    { id: 'promotions', label: menuLabel('promotions', 'কুপন ও ডেলিভারি', 'Promos & Zones'), icon: Tag },
+    { id: 'receipts', label: menuLabel('receipts', 'রশিদ ডিজাইন (58mm)', 'Receipt Designer'), icon: Printer },
+    { id: 'integrations', label: menuLabel('integrations', 'পেমেন্ট ও কুরিয়ার', 'Gateways & Couriers'), icon: Plug },
+    { id: 'messaging', label: menuLabel('messaging', 'SMS ও WhatsApp', 'Messaging'), icon: MessageSquare },
+    { id: 'support', label: menuLabel('support', 'লাইভ সাপোর্ট', 'Live Support'), icon: Headphones, badge: unreadSupportCount },
+    { id: 'accounting', label: menuLabel('accounting', 'ডাবল-এন্ট্রি হিসাব', 'Accounting'), icon: BookOpen },
+    { id: 'reports', label: menuLabel('reports', 'রিপোর্ট ও CSV', 'Reports'), icon: BarChart3 },
+    { id: 'settings', label: menuLabel('settings', 'লোগো, ব্যানার ও সেটিংস', 'Branding & Settings'), icon: Settings },
   ];
 
   const stats = useMemo(() => {
@@ -742,7 +827,12 @@ export function AdminErpView(props: AdminErpViewProps) {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex-1">{item.label}</span>
+                {item.badge && item.badge > 0 ? (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center">
+                    {item.badge > 99 ? '99+' : item.badge}
+                  </span>
+                ) : null}
               </button>
             );
           })}
@@ -943,6 +1033,7 @@ export function AdminErpView(props: AdminErpViewProps) {
             stockMovements={stockMovements}
             onAdjustStock={props.onAdjustStock}
             onRefreshStock={props.onRefreshStock}
+            onOpenInvoiceScanner={() => setInvoiceScannerOpen(true)}
             onStatus={setStatusMsg}
           />
         )}
@@ -1314,7 +1405,7 @@ export function AdminErpView(props: AdminErpViewProps) {
                   {t(lang, 'আপনার পছন্দমতো লোগো, শিরোনাম, ফুটার নোট ও ফন্ট সাইজ নির্ধারণ করে সেভ করুন।', 'Customize logo, notes, visible fields, and font size for your 58mm USB thermal printer.')}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setPreviewLang(previewLang === 'bn' ? 'en' : 'bn')}
@@ -1324,7 +1415,15 @@ export function AdminErpView(props: AdminErpViewProps) {
                 </button>
                 <button
                   type="button"
-                  onClick={printThermal58mm}
+                  onClick={() => setPrinterSetupOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#064030] text-white rounded-lg hover:bg-[#095942]"
+                >
+                  <Settings className="w-4 h-4" />
+                  {t(lang, 'প্রিন্টার, মার্জিন, QR ও অ্যাপ সেটআপ', 'Printer, Margins, QR & App')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => printThermal58mm(draftReceipt)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-white border border-[#0B6E52] text-[#0B6E52] rounded-lg"
                 >
                   <Printer className="w-4 h-4" /> Test Print 58mm
@@ -1582,14 +1681,24 @@ export function AdminErpView(props: AdminErpViewProps) {
 
             {/* Record Auto-Stock Purchase Invoice */}
             <div className="bg-white border border-[#D8E3DE] rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h2 className="font-semibold text-[#0F1F1A]">
-                  {t(lang, 'নতুন ক্রয় এন্ট্রি (অটোমেটিক স্টক আপডেট)', 'Record Purchase Invoice (Auto-Stock Update)')}
-                </h2>
-                <span className="text-xs font-medium text-[#0B6E52] tabular-nums">
-                  Total: {formatBDT((Number(pQty) || 0) * (Number(pUnitCost) || 0))} · Due:{' '}
-                  {formatBDT(Math.max(0, (Number(pQty) || 0) * (Number(pUnitCost) || 0) - (Number(pPaid) || 0)))}
-                </span>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-semibold text-[#0F1F1A]">
+                    {t(lang, 'নতুন ক্রয় এন্ট্রি (অটোমেটিক স্টক আপডেট)', 'Record Purchase Invoice (Auto-Stock Update)')}
+                  </h2>
+                  <span className="text-xs font-medium text-[#0B6E52] tabular-nums">
+                    Total: {formatBDT((Number(pQty) || 0) * (Number(pUnitCost) || 0))} · Due:{' '}
+                    {formatBDT(Math.max(0, (Number(pQty) || 0) * (Number(pUnitCost) || 0) - (Number(pPaid) || 0)))}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceScannerOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942] shadow-sm"
+                >
+                  <FileScan className="w-4 h-4" />
+                  {t(lang, 'ইনভয়েস ছবি আপলোড করে অটো-আপডেট', 'Scan Invoice Photo')}
+                </button>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <select
@@ -1896,8 +2005,49 @@ export function AdminErpView(props: AdminErpViewProps) {
                       <td className="py-3 px-4 font-mono text-xs">{o.orderNumber}</td>
                       <td className="py-3 px-4 uppercase text-xs">{o.channel}</td>
                       <td className="py-3 px-4">
-                        <p className="font-medium">{o.customerName}</p>
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <p className="font-medium">{o.customerName}</p>
+                          {(o.isGuest || o.authMethod === 'guest') && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[#FEF3C7] text-[#92400E]">
+                              {t(lang, 'গেস্ট', 'Guest')}
+                            </span>
+                          )}
+                          {o.authMethod === 'phone' && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-[#EEF7F3] text-[#0B6E52]">
+                              {t(lang, 'ফোন', 'Phone')}
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-[#6E857C]">{o.customerPhone}</p>
+                        {o.deliveryAddress && (
+                          <div className="mt-1 space-y-0.5">
+                            <p className="text-[11px] text-[#4C635A] line-clamp-1 max-w-[240px]">
+                              {o.deliveryAddress.fullAddress}
+                            </p>
+                            {(() => {
+                              const lat = o.deliveryAddress.latitude;
+                              const lng = o.deliveryAddress.longitude;
+                              const safeUrl =
+                                typeof lat === 'number' && Number.isFinite(lat) && typeof lng === 'number' && Number.isFinite(lng)
+                                  ? `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`
+                                  : o.deliveryAddress.mapsUrl && o.deliveryAddress.mapsUrl.startsWith('https://www.google.com/maps')
+                                    ? o.deliveryAddress.mapsUrl
+                                    : '';
+                              if (!safeUrl) return null;
+                              return (
+                                <a
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-[#0B6E52] bg-[#EEF7F3] border border-[#C6E3D7] rounded hover:bg-[#DCF2E9]"
+                                >
+                                  <MapPin className="w-3 h-3" />
+                                  {t(lang, 'লাইভ লোকেশন (ম্যাপ)', 'Live Location')}
+                                </a>
+                              );
+                            })()}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right font-semibold">{formatBDT(o.grandTotal)}</td>
                       <td className="py-3 px-4 text-xs">{o.paymentMethod} · {o.paymentStatus}</td>
@@ -1926,23 +2076,48 @@ export function AdminErpView(props: AdminErpViewProps) {
           const selectedInterest = selectedCustomer ? getCustomerInterestStatus(selectedCustomer, todayIso) : null;
           const selectedLedger = customerLedger
             .filter((e) => e.customerId === selectedCustomerId)
-            .sort((a, b) => b.date.localeCompare(a.date));
-          const shopName = lang === 'bn' ? settings.businessNameBn : settings.businessName;
-          const rateNoteBn =
-            selectedCustomer && (selectedCustomer.interestRatePercent || 0) > 0
-              ? ` (উল্লেখ্য: ৳৫০০-এর উপরে ১ মাস মেয়াদোত্তীর্ণ হলে মাসিক ${selectedCustomer.interestRatePercent}% ইন্টারেস্ট অটো যুক্ত হয়।)`
-              : '';
-          const rateNoteEn =
-            selectedCustomer && (selectedCustomer.interestRatePercent || 0) > 0
-              ? ` (Note: ${selectedCustomer.interestRatePercent}% monthly interest applies automatically when balance stays over ৳500 for 30+ days.)`
-              : '';
-          const reminderText = selectedCustomer
-            ? lang === 'bn'
-              ? `আসসালামু আলাইকুম ${selectedCustomer.name}, ${shopName}-এ আপনার বর্তমান বাকি ${formatBDT(selectedCustomer.dueBalance)}।${rateNoteBn} অনুগ্রহ করে সুবিধামতো পরিশোধ করুন। ধন্যবাদ।`
-              : `Hello ${selectedCustomer.name}, your current due balance at ${shopName} is ${formatBDT(selectedCustomer.dueBalance)}.${rateNoteEn} Please settle at your convenience. Thank you.`
+            .sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+          const filteredSelectedLedger = selectedLedger.filter((e) => {
+            if (ledgerTypeFilter === 'payments') return e.type === 'payment' || e.type === 'waiver';
+            if (ledgerTypeFilter === 'debits') return e.debit > 0;
+            return true;
+          });
+          const selTotalPaid = selectedLedger
+            .filter((e) => e.type === 'payment')
+            .reduce((s, e) => s + (e.credit || 0), 0);
+          const selTotalDebits = selectedLedger
+            .filter((e) => e.debit > 0)
+            .reduce((s, e) => s + e.debit, 0);
+          const custLastPaid =
+            selectedCustomer && lastCollectedPayment?.customerId === selectedCustomer.id
+              ? lastCollectedPayment.amount
+              : undefined;
+          const custLastPrev =
+            selectedCustomer && lastCollectedPayment?.customerId === selectedCustomer.id
+              ? lastCollectedPayment.prevBalance
+              : undefined;
+          const custVars = selectedCustomer
+            ? buildCustomerTemplateVars(settings, selectedCustomer, custMsgLang, {
+                paidAmount: custLastPaid,
+                prevBalance: custLastPrev,
+              })
+            : {};
+          const smsTextDefault = selectedCustomer
+            ? renderMessageTemplate(
+                resolveMessageTemplate(settings, custMsgTemplate, custMsgLang, 'sms'),
+                custVars
+              )
             : '';
-          const waHref = selectedCustomer ? buildWhatsAppUrl(selectedCustomer.phone, reminderText) : null;
-          const smsHref = selectedCustomer ? buildSmsUrl(selectedCustomer.phone, reminderText) : null;
+          const waTextDefault = selectedCustomer
+            ? renderMessageTemplate(
+                resolveMessageTemplate(settings, custMsgTemplate, custMsgLang, 'whatsapp'),
+                custVars
+              )
+            : '';
+          const custSmsText = custSmsCustom !== null ? custSmsCustom : smsTextDefault;
+          const custWaText = custWaCustom !== null ? custWaCustom : waTextDefault;
+          const custActiveText = custMsgChannel === 'sms' ? custSmsText : custWaText;
+          const custSmsStats = estimateSmsSegments(custSmsText);
           const eligibleCount = customers.filter((c) => getCustomerInterestStatus(c, todayIso).cyclesDue > 0).length;
 
           const selectCustomerForView = (c: Customer) => {
@@ -1950,6 +2125,9 @@ export function AdminErpView(props: AdminErpViewProps) {
             setEditingInterestForId(c.id);
             setEditInterestRate(String(c.interestRatePercent || 0));
             setEditOverdueSince(c.dueOver500Since || (c.dueBalance > INTEREST_MIN_BALANCE ? todayIso : ''));
+            setCustSmsCustom(null);
+            setCustWaCustom(null);
+            setCustMsgTemplate(c.dueBalance > 0 ? 'due_reminder' : 'promotion');
           };
 
           const activeRateVal =
@@ -1965,9 +2143,9 @@ export function AdminErpView(props: AdminErpViewProps) {
             <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-2xl font-bold">{t(lang, 'বাকি গ্রাহক, প্রোফাইল ও অটো ইন্টারেস্ট', 'Customers, Profiles & Auto Interest')}</h1>
+                  <h1 className="text-2xl font-bold">{t(lang, 'বাকি গ্রাহক, পরিশোধ হিস্ট্রি ও রিপোর্ট', 'Customers, Payment History & Due Reports')}</h1>
                   <p className="text-sm text-[#4C635A]">
-                    {t(lang, 'যেকোনো আংশিক অ্যামাউন্ট পরিশোধ করুন। ব্যালেন্স ৳৫০০-এর উপরে ১ মাস থাকলে সেট করা % অনুযায়ী অটো ইন্টারেস্ট যুক্ত হবে।', 'Accept any partial payment. Balances over ৳500 for 30+ days automatically accrue each customer’s configured monthly interest %.')}
+                    {t(lang, 'যেকোনো আংশিক অ্যামাউন্ট পরিশোধ গ্রহণ করুন, সাথে সাথে জমার মেসেজ পাঠান এবং সম্পূর্ণ বাকির রিপোর্ট দেখুন।', 'Record payments, send paid + remaining balance confirmations, and inspect full customer due reports.')}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2013,6 +2191,7 @@ export function AdminErpView(props: AdminErpViewProps) {
                           dueBalance: c.dueBalance,
                           interestRatePercent: c.interestRatePercent || 0,
                           dueOver500Since: c.dueOver500Since || '',
+                          lastPaymentDate: c.lastPaymentDate || '',
                           lastInterestAppliedAt: c.lastInterestAppliedAt || '',
                           totalInterestCharged: c.totalInterestCharged || 0,
                           totalPurchases: c.totalPurchases,
@@ -2026,6 +2205,47 @@ export function AdminErpView(props: AdminErpViewProps) {
                 </div>
               </div>
 
+              {/* Sub-navigation: Customer Profiles vs Total Due & Payment History Report */}
+              <div className="flex flex-wrap gap-2 border-b border-[#D8E3DE] pb-3 no-print">
+                <button
+                  type="button"
+                  onClick={() => setCustSubTab('profiles')}
+                  className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors ${
+                    custSubTab === 'profiles'
+                      ? 'bg-[#064030] text-white border-[#064030]'
+                      : 'bg-white text-[#273D35] border-[#D8E3DE] hover:bg-[#F4F7F5]'
+                  }`}
+                >
+                  {t(lang, 'গ্রাহক প্রোফাইল ও বাকি আদায়', 'Profiles & Collect Due')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustSubTab('report')}
+                  className={`px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg border transition-colors ${
+                    custSubTab === 'report'
+                      ? 'bg-[#064030] text-white border-[#064030]'
+                      : 'bg-white text-[#273D35] border-[#D8E3DE] hover:bg-[#F4F7F5]'
+                  }`}
+                >
+                  {t(lang, 'টাকা পরিশোধের হিস্ট্রি ও মোট বাকির রিপোর্ট', 'Payment History & Total Due Report')}
+                </button>
+              </div>
+
+              {custSubTab === 'report' ? (
+                <CustomerDueReportView
+                  lang={lang}
+                  settings={settings}
+                  customers={customers}
+                  customerLedger={customerLedger}
+                  onSelectCustomerProfile={(cust) => {
+                    selectCustomerForView(cust);
+                    setCustSubTab('profiles');
+                  }}
+                  onSendMessage={props.onSendMessage}
+                  onStatus={(msg) => setStatusMsg(msg)}
+                />
+              ) : (
+                <>
               {/* Add Credit Customer Form */}
               <div className="bg-white border border-[#D8E3DE] rounded-xl p-5 space-y-3">
                 <h2 className="font-semibold text-[#0F1F1A] inline-flex items-center gap-2">
@@ -2059,6 +2279,37 @@ export function AdminErpView(props: AdminErpViewProps) {
                     onChange={(e) => setCOverdueSince(e.target.value)}
                     className="px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg"
                     title={t(lang, 'বাকি শুরুর তারিখ (৫০০+ টাকার ক্ষেত্রে)', 'Date balance exceeded ৳500')}
+                  />
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-[#4C635A]">
+                      {t(lang, 'লেনদেন প্রোফাইল:', 'Behavior Rating:')}
+                    </span>
+                    {(['good', 'average', 'bad'] as CustomerRating[]).map((r) => {
+                      const meta = CUSTOMER_RATING_META[r];
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => {
+                            setCRating(r);
+                            setCInterestRate(String(meta.suggestedInterest));
+                          }}
+                          className={`px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors ${
+                            cRating === r ? meta.activeClass : `${meta.badgeClass} hover:opacity-85`
+                          }`}
+                        >
+                          {t(lang, meta.labelBn, meta.labelEn)} ({meta.suggestedInterest}%)
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    value={cBehaviorNote}
+                    onChange={(e) => setCBehaviorNote(e.target.value)}
+                    placeholder={t(lang, 'লেনদেন মন্তব্য (যেমন: সময়মতো টাকা দেন / মাঝে মাঝে দেরি হয়)', 'Behavior note (optional)')}
+                    className="px-3 py-1.5 text-xs border border-[#D8E3DE] rounded-lg"
                   />
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -2095,9 +2346,12 @@ export function AdminErpView(props: AdminErpViewProps) {
                         totalPurchases: 0,
                         smsConsent: cSmsConsent,
                         whatsappConsent: cWhatsappConsent,
+                        rating: cRating,
+                        behaviorNote: cBehaviorNote.trim(),
                         interestRatePercent,
                         dueOver500Since: openingDue > INTEREST_MIN_BALANCE ? (cOverdueSince || todayIso) : '',
                         totalInterestCharged: 0,
+                        interestWaivedAmount: 0,
                       };
                       await props.onSaveCustomer(newCustomer, openingDue);
                       selectCustomerForView(newCustomer);
@@ -2108,6 +2362,8 @@ export function AdminErpView(props: AdminErpViewProps) {
                       setCCreditLimit('5000');
                       setCOpeningDue('0');
                       setCInterestRate('0');
+                      setCRating('good');
+                      setCBehaviorNote('');
                       setCOverdueSince(todayIso);
                       setStatusMsg(t(lang, 'নতুন গ্রাহকের প্রোফাইল তৈরি হয়েছে।', 'Customer profile created.'));
                     }}
@@ -2134,7 +2390,30 @@ export function AdminErpView(props: AdminErpViewProps) {
               )}
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-                <div className="lg:col-span-5 bg-white border border-[#D8E3DE] rounded-xl overflow-x-auto">
+                <div className="lg:col-span-5 bg-white border border-[#D8E3DE] rounded-xl overflow-hidden">
+                  <div className="px-3 py-2.5 bg-[#F9FBFA] border-b border-[#D8E3DE] flex flex-wrap gap-1.5">
+                    {([
+                      { id: 'all', bn: 'সব', en: 'All' },
+                      { id: 'due', bn: 'বাকি আছে', en: 'With Due' },
+                      { id: 'good', bn: 'ভালো', en: 'Good' },
+                      { id: 'average', bn: 'মাঝারি', en: 'Average' },
+                      { id: 'bad', bn: 'খারাপ', en: 'Poor' },
+                    ] as const).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setCustFilter(f.id)}
+                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border ${
+                          custFilter === f.id
+                            ? 'bg-[#0B6E52] text-white border-[#0B6E52]'
+                            : 'bg-white text-[#4C635A] border-[#D8E3DE] hover:border-[#0B6E52]'
+                        }`}
+                      >
+                        {t(lang, f.bn, f.en)}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="bg-[#F4F7F5] text-left text-xs text-[#4C635A] border-b border-[#D8E3DE]">
                       <tr>
@@ -2144,16 +2423,34 @@ export function AdminErpView(props: AdminErpViewProps) {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EDF2F0] tabular-nums">
-                      {customers.map((c) => {
+                      {customers
+                        .filter((c) => {
+                          if (custFilter === 'due') return c.dueBalance > 0;
+                          if (custFilter === 'good' || custFilter === 'average' || custFilter === 'bad') {
+                            return (c.rating || 'good') === custFilter;
+                          }
+                          return true;
+                        })
+                        .map((c) => {
                         const ist = getCustomerInterestStatus(c, todayIso);
+                        const rMeta = CUSTOMER_RATING_META[c.rating || 'good'];
                         return (
                           <tr
                             key={c.id}
-                            onClick={() => selectCustomerForView(c)}
+                            onClick={() => {
+                              selectCustomerForView(c);
+                              setConfirmDeleteCustId(null);
+                              setEditingProfileId(null);
+                            }}
                             className={`cursor-pointer ${selectedCustomerId === c.id ? 'bg-[#EEF7F3]' : 'hover:bg-[#FAFCFB]'}`}
                           >
                             <td className="py-3 px-4">
-                              <p className="font-medium text-[#0F1F1A]">{c.name}</p>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="font-medium text-[#0F1F1A]">{c.name}</p>
+                                <span className={`px-1.5 py-0.5 text-[10px] font-bold rounded border ${rMeta.badgeClass}`}>
+                                  {t(lang, rMeta.labelBn, rMeta.labelEn)}
+                                </span>
+                              </div>
                               <p className="text-xs text-[#6E857C]">
                                 {c.phone}
                                 {ist.ratePercent > 0 && ` · ${ist.ratePercent}%/mo`}
@@ -2162,7 +2459,7 @@ export function AdminErpView(props: AdminErpViewProps) {
                                 <p className={`text-[10px] font-semibold mt-0.5 ${ist.cyclesDue > 0 ? 'text-[#B91C1C]' : 'text-[#9A5B00]'}`}>
                                   {ist.cyclesDue > 0
                                     ? t(lang, `ইন্টারেস্ট প্রাপ্য (+${formatBDT(ist.totalPendingInterest)})`, `Interest due (+${formatBDT(ist.totalPendingInterest)})`)
-                                    : t(lang, `${ist.daysElapsed}/30 দিন`, `${ist.daysElapsed}/30 days`)}
+                                    : t(lang, `${ist.daysElapsed}/30 দিন · ৩১তম দিনে চার্জ`, `${ist.daysElapsed}/30d · Day 31 charge`)}
                                 </p>
                               )}
                             </td>
@@ -2179,59 +2476,213 @@ export function AdminErpView(props: AdminErpViewProps) {
                       })}
                     </tbody>
                   </table>
+                  </div>
                 </div>
 
-                {/* Selected Customer Profile, Interest Settings, Partial Payment & Statement */}
+                {/* Selected Customer Profile, Rating, Interest Settings, Waiver, Partial Payment & Delete */}
                 <div className="lg:col-span-7 bg-white border border-[#D8E3DE] rounded-xl p-5 space-y-4">
                   {selectedCustomer && selectedInterest ? (
                     <>
-                      <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-[#EDF2F0]">
-                        <div>
-                          <h2 className="text-lg font-bold text-[#0F1F1A]">{selectedCustomer.name}</h2>
-                          <p className="text-xs text-[#4C635A]">
-                            {selectedCustomer.phone}
-                            {selectedCustomer.email ? ` · ${selectedCustomer.email}` : ''}
-                            {selectedCustomer.address ? ` · ${selectedCustomer.address}` : ''}
-                          </p>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => window.print()}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-[#D8E3DE] rounded-lg hover:bg-[#F4F7F5]"
-                          >
-                            <Printer className="w-3.5 h-3.5" /> Print
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              exportCsv(`customer-report-${selectedCustomer.phone}.csv`, [
-                                {
-                                  date: formatDateDhaka(new Date()),
-                                  type: 'PROFILE_SUMMARY',
-                                  reference: selectedCustomer.name,
-                                  debit: selectedCustomer.dueBalance,
-                                  credit: selectedCustomer.creditLimit,
-                                  runningBalance: selectedCustomer.dueBalance,
-                                  note: `Phone: ${selectedCustomer.phone} | Interest: ${selectedCustomer.interestRatePercent || 0}%/mo | Total Interest: ${selectedCustomer.totalInterestCharged || 0} BDT`,
-                                },
-                                ...selectedLedger.map((e) => ({
-                                  date: e.date,
-                                  type: e.type,
-                                  reference: e.reference,
-                                  debit: e.debit,
-                                  credit: e.credit,
-                                  runningBalance: e.runningBalance,
-                                  note: e.note || '',
-                                })),
-                              ])
-                            }
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#0B6E52] bg-[#EEF7F3] rounded-lg"
-                          >
-                            <Download className="w-3.5 h-3.5" /> Report CSV
-                          </button>
-                        </div>
-                      </div>
+                      {(() => {
+                        const selMeta = CUSTOMER_RATING_META[selectedCustomer.rating || 'good'];
+                        const isEditingProf = editingProfileId === selectedCustomer.id;
+                        return (
+                          <div className="pb-4 border-b border-[#EDF2F0] space-y-3">
+                            <div className="flex flex-wrap items-start justify-between gap-3">
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <h2 className="text-lg font-bold text-[#0F1F1A]">{selectedCustomer.name}</h2>
+                                  <span className={`px-2 py-0.5 text-[11px] font-bold rounded-full border ${selMeta.badgeClass}`}>
+                                    {t(lang, `প্রোফাইল: ${selMeta.labelBn}`, `Rating: ${selMeta.labelEn}`)}
+                                  </span>
+                                </div>
+                                <p className="text-xs text-[#4C635A]">
+                                  {selectedCustomer.phone}
+                                  {selectedCustomer.email ? ` · ${selectedCustomer.email}` : ''}
+                                  {selectedCustomer.address ? ` · ${selectedCustomer.address}` : ''}
+                                </p>
+                                {selectedCustomer.behaviorNote && (
+                                  <p className="text-xs text-[#334B42] bg-[#F4F7F5] px-2.5 py-1 rounded-md inline-block">
+                                    📝 {selectedCustomer.behaviorNote}
+                                  </p>
+                                )}
+                                {selectedCustomer.lastPaymentDate && (
+                                  <p className="text-[11px] text-[#0B6E52] font-medium">
+                                    {t(lang, `সর্বশেষ পরিশোধ: ${selectedCustomer.lastPaymentDate}`, `Last payment: ${selectedCustomer.lastPaymentDate}`)}
+                                  </p>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (isEditingProf) {
+                                      setEditingProfileId(null);
+                                    } else {
+                                      setEditingProfileId(selectedCustomer.id);
+                                      setProfName(selectedCustomer.name);
+                                      setProfPhone(selectedCustomer.phone);
+                                      setProfAddress(selectedCustomer.address || '');
+                                      setProfCreditLimit(String(selectedCustomer.creditLimit));
+                                      setProfRating(selectedCustomer.rating || 'good');
+                                      setProfNote(selectedCustomer.behaviorNote || '');
+                                    }
+                                  }}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border border-[#D8E3DE] rounded-lg hover:bg-[#F4F7F5]"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                  {t(lang, isEditingProf ? 'বন্ধ করুন' : 'এডিট প্রোফাইল', isEditingProf ? 'Cancel' : 'Edit')}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => window.print()}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-[#D8E3DE] rounded-lg hover:bg-[#F4F7F5]"
+                                >
+                                  <Printer className="w-3.5 h-3.5" /> Print
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    exportCsv(`customer-report-${selectedCustomer.phone}.csv`, [
+                                      {
+                                        date: formatDateDhaka(new Date()),
+                                        type: 'PROFILE_SUMMARY',
+                                        reference: selectedCustomer.name,
+                                        debit: selectedCustomer.dueBalance,
+                                        credit: selectedCustomer.creditLimit,
+                                        runningBalance: selectedCustomer.dueBalance,
+                                        note: `Rating: ${selectedCustomer.rating || 'good'} | Phone: ${selectedCustomer.phone} | Interest: ${selectedCustomer.interestRatePercent || 0}%/mo | Charged: ${selectedCustomer.totalInterestCharged || 0} | Waived: ${selectedCustomer.interestWaivedAmount || 0}`,
+                                      },
+                                      ...selectedLedger.map((e) => ({
+                                        date: e.date,
+                                        type: e.type,
+                                        reference: e.reference,
+                                        debit: e.debit,
+                                        credit: e.credit,
+                                        runningBalance: e.runningBalance,
+                                        note: e.note || '',
+                                      })),
+                                    ])
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#0B6E52] bg-[#EEF7F3] rounded-lg"
+                                >
+                                  <Download className="w-3.5 h-3.5" /> CSV
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmDeleteCustId(
+                                      confirmDeleteCustId === selectedCustomer.id ? null : selectedCustomer.id
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] rounded-lg hover:bg-[#FEE2E2]"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" /> {t(lang, 'ডিলিট', 'Delete')}
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Inline Delete Confirmation */}
+                            {confirmDeleteCustId === selectedCustomer.id && (
+                              <div className="p-3 bg-[#FEF2F2] border border-[#FECACA] rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="text-[#991B1B] font-medium">
+                                  {selectedCustomer.dueBalance > 0
+                                    ? t(
+                                        lang,
+                                        `সতর্কতা: ${selectedCustomer.name}-এর কাছে এখনো ${formatBDT(selectedCustomer.dueBalance)} বাকি আছে! নিশ্চিতভাবে ডিলিট করবেন?`,
+                                        `Warning: ${selectedCustomer.name} still owes ${formatBDT(selectedCustomer.dueBalance)}! Delete anyway?`
+                                      )
+                                    : t(
+                                        lang,
+                                        `${selectedCustomer.name}-এর প্রোফাইল স্থায়ীভাবে ডিলিট করবেন?`,
+                                        `Permanently delete ${selectedCustomer.name}?`
+                                      )}
+                                </span>
+                                <div className="flex gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteCustId(null)}
+                                    className="px-3 py-1 bg-white border border-[#D8E3DE] rounded-md font-semibold"
+                                  >
+                                    {t(lang, 'না', 'Cancel')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const delId = selectedCustomer.id;
+                                      const delName = selectedCustomer.name;
+                                      await props.onDeleteCustomer(delId);
+                                      setConfirmDeleteCustId(null);
+                                      setSelectedCustomerId(
+                                        customers.find((x) => x.id !== delId)?.id || ''
+                                      );
+                                      setStatusMsg(t(lang, `${delName} ডিলিট করা হয়েছে।`, `Deleted ${delName}.`));
+                                    }}
+                                    className="px-3 py-1 bg-[#B91C1C] text-white rounded-md font-semibold hover:bg-[#991B1B]"
+                                  >
+                                    {t(lang, 'হ্যাঁ, ডিলিট করুন', 'Yes, Delete')}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
+                            {/* Inline Profile Editor */}
+                            {isEditingProf && (
+                              <div className="p-3.5 bg-[#F9FBFA] border border-[#C9D6D0] rounded-xl space-y-2.5">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                  <input value={profName} onChange={(e) => setProfName(e.target.value)} placeholder="Name" className="px-3 py-1.5 text-xs bg-white border border-[#D8E3DE] rounded-lg" />
+                                  <input value={profPhone} onChange={(e) => setProfPhone(e.target.value)} placeholder="Phone" className="px-3 py-1.5 text-xs bg-white border border-[#D8E3DE] rounded-lg font-mono" />
+                                  <input value={profAddress} onChange={(e) => setProfAddress(e.target.value)} placeholder="Address" className="px-3 py-1.5 text-xs bg-white border border-[#D8E3DE] rounded-lg" />
+                                  <input type="number" min={0} value={profCreditLimit} onChange={(e) => setProfCreditLimit(e.target.value)} placeholder="Credit Limit" className="px-3 py-1.5 text-xs bg-white border border-[#D8E3DE] rounded-lg" />
+                                </div>
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="text-[11px] font-semibold text-[#4C635A]">{t(lang, 'লেনদেন ধরন:', 'Rating:')}</span>
+                                  {(['good', 'average', 'bad'] as CustomerRating[]).map((r) => {
+                                    const m = CUSTOMER_RATING_META[r];
+                                    return (
+                                      <button
+                                        key={r}
+                                        type="button"
+                                        onClick={() => setProfRating(r)}
+                                        className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border ${profRating === r ? m.activeClass : m.badgeClass}`}
+                                      >
+                                        {t(lang, m.labelBn, m.labelEn)}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                                <input value={profNote} onChange={(e) => setProfNote(e.target.value)} placeholder={t(lang, 'মন্তব্য / নোট (যেমন: ভালো লেনদেন, দেরি করে পরিশোধ করেন...)', 'Customer behavior note...')} className="w-full px-3 py-1.5 text-xs bg-white border border-[#D8E3DE] rounded-lg" />
+                                <div className="flex justify-end gap-2">
+                                  <button type="button" onClick={() => setEditingProfileId(null)} className="px-3 py-1.5 text-xs border border-[#D8E3DE] rounded-lg bg-white">
+                                    {t(lang, 'বাতিল', 'Cancel')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      if (!profName.trim() || !profPhone.trim()) return;
+                                      const updated: Customer = {
+                                        ...selectedCustomer,
+                                        name: profName.trim(),
+                                        phone: profPhone.trim(),
+                                        address: profAddress.trim(),
+                                        creditLimit: Math.max(0, Number(profCreditLimit) || 0),
+                                        rating: profRating,
+                                        behaviorNote: profNote.trim(),
+                                      };
+                                      await props.onSaveCustomer(updated, 0);
+                                      setEditingProfileId(null);
+                                      setStatusMsg(t(lang, `${updated.name}-এর প্রোফাইল আপডেট হয়েছে।`, `Updated ${updated.name}'s profile.`));
+                                    }}
+                                    className="px-4 py-1.5 text-xs font-semibold text-white bg-[#0B6E52] rounded-lg"
+                                  >
+                                    {t(lang, 'প্রোফাইল সেভ করুন', 'Save Profile')}
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
                         <div className="p-3 bg-[#F4F7F5] rounded-lg">
@@ -2239,35 +2690,72 @@ export function AdminErpView(props: AdminErpViewProps) {
                           <p className="text-base font-bold text-[#B91C1C] mt-0.5">{formatBDT(selectedCustomer.dueBalance)}</p>
                         </div>
                         <div className="p-3 bg-[#F4F7F5] rounded-lg">
-                          <p className="text-[11px] text-[#4C635A]">{t(lang, 'মোট ইন্টারেস্ট চার্জ', 'Interest Charged')}</p>
-                          <p className="text-base font-bold text-[#9A5B00] mt-0.5">{formatBDT(selectedCustomer.totalInterestCharged || 0)}</p>
+                          <p className="text-[11px] text-[#4C635A]">{t(lang, 'মোট পরিশোধ করেছেন', 'Total Paid')}</p>
+                          <p className="text-base font-bold text-[#0B6E52] mt-0.5">{formatBDT(selTotalPaid)}</p>
+                          <p className="text-[10px] text-[#6E857C]">
+                            {t(lang, `মোট বাকি: ${formatBDT(selTotalDebits)}`, `Total debits: ${formatBDT(selTotalDebits)}`)}
+                          </p>
                         </div>
                         <div className="p-3 bg-[#F4F7F5] rounded-lg">
-                          <p className="text-[11px] text-[#4C635A]">{t(lang, 'বাকির সীমা', 'Credit Limit')}</p>
-                          <p className="text-base font-bold text-[#0F1F1A] mt-0.5">{formatBDT(selectedCustomer.creditLimit)}</p>
+                          <p className="text-[11px] text-[#4C635A]">{t(lang, 'চার্জকৃত / মুকুব', 'Charged / Waived')}</p>
+                          <p className="text-sm font-bold text-[#9A5B00] mt-0.5">
+                            {formatBDT(selectedCustomer.totalInterestCharged || 0)}
+                            {(selectedCustomer.interestWaivedAmount || 0) > 0 && (
+                              <span className="block text-[11px] text-[#0B6E52] font-semibold">
+                                {t(lang, `মুকুব: ${formatBDT(selectedCustomer.interestWaivedAmount || 0)}`, `Waived: ${formatBDT(selectedCustomer.interestWaivedAmount || 0)}`)}
+                              </span>
+                            )}
+                          </p>
                         </div>
                         <div className="p-3 bg-[#F4F7F5] rounded-lg">
-                          <p className="text-[11px] text-[#4C635A]">{t(lang, 'মোট ক্রয়', 'Total Purchases')}</p>
-                          <p className="text-base font-bold text-[#0B6E52] mt-0.5">{formatBDT(selectedCustomer.totalPurchases)}</p>
+                          <p className="text-[11px] text-[#4C635A]">{t(lang, 'বাকির সীমা / ক্রয়', 'Credit Limit / Sales')}</p>
+                          <p className="text-sm font-bold text-[#0F1F1A] mt-0.5">{formatBDT(selectedCustomer.creditLimit)}</p>
+                          <p className="text-[10px] text-[#6E857C]">
+                            {t(lang, `ক্রয়: ${formatBDT(selectedCustomer.totalPurchases)}`, `Purchases: ${formatBDT(selectedCustomer.totalPurchases)}`)}
+                          </p>
                         </div>
                       </div>
 
-                      {/* Manual Per-Customer Auto Monthly Interest Settings */}
+                      {/* Profile-Based Interest Rules (Day 31+ after last payment) + Waiver */}
                       <div className="p-4 bg-[#FEF8EC] border border-[#F3DCAB] rounded-xl space-y-3">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="text-xs font-bold text-[#9A5B00]">
-                            {t(lang, 'অটো মাসিক ইন্টারেস্ট সেটিংস (৳৫০০+ বাকি · ১ মাস পর)', 'Auto Monthly Interest (> ৳500 · 30+ Days)')}
+                            {t(lang, 'প্রোফাইল-ভিত্তিক ইন্টারেস্ট (৳৫০০+ · পেমেন্ট না করলে ৩১তম দিন থেকে)', 'Personal Interest (> ৳500 · Day 31+ without payment)')}
                           </p>
                           <span className="text-[11px] text-[#7A4900] tabular-nums">
                             {!selectedInterest.isAboveThreshold
                               ? t(lang, 'বাকি ৳৫০০ বা কম — ইন্টারেস্ট বন্ধ', 'Balance ≤ ৳500 — Inactive')
                               : selectedInterest.ratePercent <= 0
-                                ? t(lang, 'ইন্টারেস্ট হার ০% (বন্ধ)', 'Rate 0% (Disabled)')
+                                ? t(lang, 'ইন্টারেস্ট হার ০% (মওকুফ/বন্ধ)', 'Rate 0% (Disabled)')
                                 : selectedInterest.cyclesDue > 0
-                                  ? t(lang, `${selectedInterest.daysElapsed} দিন পার (${selectedInterest.cyclesDue} মাস বাকি)`, `${selectedInterest.daysElapsed}d elapsed (${selectedInterest.cyclesDue} cycle due)`)
-                                  : t(lang, `${selectedInterest.daysElapsed} দিন পার · পরবর্তী চার্জ: ${selectedInterest.nextChargeDate} (~${formatBDT(selectedInterest.estimatedNextInterest)})`, `${selectedInterest.daysElapsed}d elapsed · Next: ${selectedInterest.nextChargeDate} (~${formatBDT(selectedInterest.estimatedNextInterest)})`)}
+                                  ? t(lang, `${selectedInterest.daysElapsed} দিন পার (${selectedInterest.cyclesDue} মাস প্রাপ্য)`, `${selectedInterest.daysElapsed}d elapsed (${selectedInterest.cyclesDue} cycle due)`)
+                                  : t(lang, `${selectedInterest.daysElapsed}/30 দিন · ৩১তম দিন: ${selectedInterest.nextChargeDate} (~${formatBDT(selectedInterest.estimatedNextInterest)})`, `${selectedInterest.daysElapsed}/30d · Day 31: ${selectedInterest.nextChargeDate} (~${formatBDT(selectedInterest.estimatedNextInterest)})`)}
                           </span>
                         </div>
+
+                        {/* One-click rating-based presets */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                          <span className="text-[#7A4900] font-semibold mr-1">
+                            {t(lang, 'প্রোফাইল অনুযায়ী দ্রুত হার:', 'Quick preset by rating:')}
+                          </span>
+                          {(['good', 'average', 'bad'] as CustomerRating[]).map((r) => {
+                            const m = CUSTOMER_RATING_META[r];
+                            return (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => {
+                                  setEditingInterestForId(selectedCustomer.id);
+                                  setEditInterestRate(String(m.suggestedInterest));
+                                }}
+                                className={`px-2 py-0.5 rounded border font-semibold ${m.badgeClass} hover:opacity-85`}
+                              >
+                                {t(lang, `${m.labelBn}: ${m.suggestedInterest}%`, `${m.labelEn}: ${m.suggestedInterest}%`)}
+                              </button>
+                            );
+                          })}
+                        </div>
+
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
                           <div>
                             <label className="block text-[11px] text-[#7A4900] mb-1">
@@ -2288,7 +2776,7 @@ export function AdminErpView(props: AdminErpViewProps) {
                           </div>
                           <div>
                             <label className="block text-[11px] text-[#7A4900] mb-1">
-                              {t(lang, '৳৫০০+ বাকি শুরুর তারিখ', 'Due > ৳500 Since')}
+                              {t(lang, '৩০ দিনের হিসাব শুরু', '30-Day Clock Start')}
                             </label>
                             <input
                               type="date"
@@ -2326,48 +2814,219 @@ export function AdminErpView(props: AdminErpViewProps) {
                             {t(lang, 'ইন্টারেস্ট সেভ করুন', 'Save Interest Rule')}
                           </button>
                         </div>
+
+                        {/* Interest Waiver Panel (for hardship / owner mercy) */}
+                        <div className="pt-3 border-t border-[#F3DCAB] space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#7A4900]">
+                              {t(lang, 'ইন্টারেস্ট মুকুব (সমস্যা হলে মালিকের মওকুফ)', 'Waive Interest (Hardship / Owner Mercy)')}
+                            </span>
+                            {(selectedCustomer.totalInterestCharged || 0) > 0 && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setWaiveAmount(
+                                    String(
+                                      Math.min(
+                                        selectedCustomer.dueBalance,
+                                        Math.max(
+                                          0,
+                                          Number(
+                                            (
+                                              (selectedCustomer.totalInterestCharged || 0) -
+                                              (selectedCustomer.interestWaivedAmount || 0)
+                                            ).toFixed(2)
+                                          )
+                                        )
+                                      )
+                                    )
+                                  )
+                                }
+                                className="text-[11px] font-semibold text-[#0B6E52] underline"
+                              >
+                                {t(lang, 'সম্পূর্ণ ইন্টারেস্ট বসান', 'Fill remaining interest')}
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                            <input
+                              type="number"
+                              min={0}
+                              max={selectedCustomer.dueBalance}
+                              value={waiveAmount}
+                              onChange={(e) => setWaiveAmount(e.target.value)}
+                              placeholder={t(lang, 'মুকুব পরিমাণ (৳)', 'Waive amount (৳)')}
+                              className="px-3 py-1.5 text-xs bg-white border border-[#E5C687] rounded-lg tabular-nums"
+                            />
+                            <input
+                              value={waiveReason}
+                              onChange={(e) => setWaiveReason(e.target.value)}
+                              placeholder={t(lang, 'কারণ (যেমন: অসুস্থতা / মানবিক)', 'Reason (e.g. hardship)')}
+                              className="px-3 py-1.5 text-xs bg-white border border-[#E5C687] rounded-lg"
+                            />
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const amt = Math.max(0, Number(waiveAmount) || 0);
+                                if (amt <= 0 && !waiveResetClock) return;
+                                await props.onWaiveInterest(
+                                  selectedCustomer,
+                                  amt,
+                                  waiveReason,
+                                  waiveResetClock
+                                );
+                                setWaiveAmount('');
+                                setWaiveReason('');
+                                setStatusMsg(
+                                  t(
+                                    lang,
+                                    `${selectedCustomer.name}-এর ${amt > 0 ? `${formatBDT(amt)} ইন্টারেস্ট মুকুব` : 'নতুন ৩০ দিনের সময়'} কার্যকর হয়েছে।`,
+                                    `Applied waiver${amt > 0 ? ` of ${formatBDT(amt)}` : ''} for ${selectedCustomer.name}.`
+                                  )
+                                );
+                              }}
+                              className="px-3 py-1.5 text-xs font-semibold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942]"
+                            >
+                              {t(lang, 'মুকুব করুন', 'Waive Interest')}
+                            </button>
+                          </div>
+                          <label className="inline-flex items-center gap-2 text-[11px] text-[#7A4900] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={waiveResetClock}
+                              onChange={(e) => setWaiveResetClock(e.target.checked)}
+                            />
+                            {t(
+                              lang,
+                              'আজ থেকে নতুন করে ৩০ দিনের সময় দিন (ইন্টারেস্ট ঘড়ি রিসেট)',
+                              'Grant a fresh 30-day grace period starting today'
+                            )}
+                          </label>
+                        </div>
                       </div>
 
-                      {/* Direct WhatsApp & SMS Actions */}
-                      <div className="flex flex-wrap gap-2">
-                        {waHref && (
-                          <a
-                            href={waHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={() => {
-                              props.onSendMessage({
-                                channel: 'whatsapp',
-                                recipientPhone: selectedCustomer.phone,
-                                recipientName: selectedCustomer.name,
-                                template: 'due_reminder',
-                                body: reminderText,
-                                hasConsent: selectedCustomer.whatsappConsent,
-                              }).catch(() => null);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534]"
+                      {/* Zero-Cost Manual WhatsApp & Google Messages Reminder Panel */}
+                      <div className="p-4 bg-[#F7FBF9] border border-[#CBE0D7] rounded-xl space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#0F1F1A] inline-flex items-center gap-1.5">
+                            <MessageSquare className="w-4 h-4 text-[#0B6E52]" />
+                            {t(lang, 'SMS (সংক্ষিপ্ত) ও WhatsApp (বিস্তারিত) বার্তা', 'SMS (Short) & WhatsApp (Full) Message')}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {(custSmsCustom !== null || custWaCustom !== null) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustSmsCustom(null);
+                                  setCustWaCustom(null);
+                                }}
+                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#0B6E52] hover:underline mr-1"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                {t(lang, 'রিসেট', 'Reset')}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setCustMsgLang((l) => (l === 'bn' ? 'en' : 'bn'));
+                                setCustSmsCustom(null);
+                                setCustWaCustom(null);
+                              }}
+                              className="px-2 py-0.5 text-[11px] font-semibold bg-white border border-[#C9D6D0] rounded hover:bg-[#EEF7F3]"
+                            >
+                              {custMsgLang === 'bn' ? 'EN' : 'বাংলা'}
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {(['due_reminder', 'payment_confirmation', 'interest_alert', 'promotion'] as MessageTemplateKey[]).map((k) => (
+                            <button
+                              key={k}
+                              type="button"
+                              onClick={() => {
+                                setCustMsgTemplate(k);
+                                setCustSmsCustom(null);
+                                setCustWaCustom(null);
+                              }}
+                              className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+                                custMsgTemplate === k
+                                  ? 'bg-[#0B6E52] text-white border-[#0B6E52]'
+                                  : 'bg-white text-[#273D35] border-[#D8E3DE] hover:border-[#0B6E52]'
+                              }`}
+                            >
+                              {resolveTemplateLabel(settings, k, custMsgLang)}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setCustMsgChannel('sms')}
+                            className={`py-1.5 px-2.5 text-[11px] font-bold rounded-lg border transition-colors ${
+                              custMsgChannel === 'sms'
+                                ? 'bg-[#EEF7F3] text-[#0B6E52] border-[#0B6E52]'
+                                : 'bg-white text-[#4C635A] border-[#D8E3DE]'
+                            }`}
                           >
-                            <MessageCircle className="w-4 h-4" /> {t(lang, 'WhatsApp-এ তাগাদা পাঠান', 'Send WhatsApp Reminder')}
-                          </a>
-                        )}
-                        {smsHref && (
-                          <a
-                            href={smsHref}
-                            onClick={() => {
-                              props.onSendMessage({
-                                channel: 'sms',
-                                recipientPhone: selectedCustomer.phone,
-                                recipientName: selectedCustomer.name,
-                                template: 'due_reminder',
-                                body: reminderText,
-                                hasConsent: selectedCustomer.smsConsent,
-                              }).catch(() => null);
-                            }}
-                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0B6E52] bg-[#EEF7F3] border border-[#C6E3D7] rounded-lg hover:bg-[#DCF2E9]"
+                            {t(lang, `SMS ছোট (${custSmsStats.segments} SMS)`, `SMS Short (${custSmsStats.segments})`)}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setCustMsgChannel('whatsapp')}
+                            className={`py-1.5 px-2.5 text-[11px] font-bold rounded-lg border transition-colors ${
+                              custMsgChannel === 'whatsapp'
+                                ? 'bg-[#DCFCE7] text-[#166534] border-[#15803D]'
+                                : 'bg-white text-[#4C635A] border-[#D8E3DE]'
+                            }`}
                           >
-                            <Phone className="w-4 h-4" /> {t(lang, 'মোবাইল SMS পাঠান', 'Send Mobile SMS')}
-                          </a>
-                        )}
+                            {t(lang, 'WhatsApp বিস্তারিত', 'WhatsApp Full')}
+                          </button>
+                        </div>
+
+                        <textarea
+                          rows={custMsgChannel === 'sms' ? 3 : 6}
+                          value={custActiveText}
+                          onChange={(e) => {
+                            if (custMsgChannel === 'sms') setCustSmsCustom(e.target.value);
+                            else setCustWaCustom(e.target.value);
+                          }}
+                          className="w-full px-3 py-2 text-xs bg-white border border-[#D8E3DE] rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0B6E52]/25 focus:border-[#0B6E52]"
+                        />
+
+                        <ManualMessageActions
+                          lang={lang}
+                          phone={selectedCustomer.phone}
+                          message={custActiveText}
+                          smsMessage={custSmsText}
+                          whatsappMessage={custWaText}
+                          compact
+                          onAction={(channel, method, sentBody) => {
+                            if (method === 'copy') return;
+                            props.onSendMessage({
+                              channel,
+                              recipientPhone: selectedCustomer.phone,
+                              recipientName: selectedCustomer.name,
+                              template: custMsgTemplate,
+                              body: sentBody,
+                              hasConsent:
+                                channel === 'whatsapp'
+                                  ? selectedCustomer.whatsappConsent
+                                  : selectedCustomer.smsConsent,
+                            }).catch(() => null);
+                            if (method === 'google_messages_web') {
+                              setStatusMsg(
+                                t(
+                                  lang,
+                                  `সংক্ষিপ্ত SMS কপি হয়েছে! Google Messages Web-এ ${selectedCustomer.phone} লিখে পেস্ট করুন।`,
+                                  `Short SMS copied! Paste in Google Messages Web for ${selectedCustomer.phone}.`
+                                )
+                              );
+                            }
+                          }}
+                        />
                       </div>
 
                       {/* Flexible Partial Payment */}
@@ -2412,9 +3071,29 @@ export function AdminErpView(props: AdminErpViewProps) {
                             onClick={async () => {
                               const amt = Number(dueCollectAmount) || 0;
                               if (amt <= 0) return;
+                              const prevBal = selectedCustomer.dueBalance;
+                              const remBal = Number(Math.max(0, prevBal - amt).toFixed(2));
                               await props.onCollectDue(selectedCustomer, amt);
                               setDueCollectAmount('');
-                              setStatusMsg(t(lang, `${formatBDT(amt)} পরিশোধ গ্রহণ ও লেজার আপডেট হয়েছে।`, `Recorded ${formatBDT(amt)} payment and updated ledger.`));
+                              setLastCollectedPayment({
+                                customerId: selectedCustomer.id,
+                                customerName: selectedCustomer.name,
+                                phone: selectedCustomer.phone,
+                                amount: amt,
+                                prevBalance: prevBal,
+                                remainingBalance: remBal,
+                                date: todayIso,
+                              });
+                              setCustMsgTemplate('payment_confirmation');
+                              setCustSmsCustom(null);
+                              setCustWaCustom(null);
+                              setStatusMsg(
+                                t(
+                                  lang,
+                                  `${formatBDT(amt)} পরিশোধ গ্রহণ হয়েছে — অবশিষ্ট বাকি ${formatBDT(remBal)}। নিচের কার্ড থেকে সরাসরি WhatsApp বা SMS পাঠান।`,
+                                  `Recorded ${formatBDT(amt)} payment — remaining balance ${formatBDT(remBal)}. Send confirmation below.`
+                                )
+                              );
                             }}
                             className="px-4 py-2 text-xs font-semibold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942]"
                           >
@@ -2423,13 +3102,134 @@ export function AdminErpView(props: AdminErpViewProps) {
                         </div>
                       </div>
 
-                      {/* Ledger Statement */}
+                      {/* Immediate Post-Payment Receipt & Confirmation Message Card */}
+                      {lastCollectedPayment && lastCollectedPayment.customerId === selectedCustomer.id && (() => {
+                        const payVars = buildCustomerTemplateVars(settings, selectedCustomer, custMsgLang, {
+                          paidAmount: lastCollectedPayment.amount,
+                          prevBalance: lastCollectedPayment.prevBalance,
+                          dueBalanceOverride: lastCollectedPayment.remainingBalance,
+                          dateOverride: lastCollectedPayment.date,
+                        });
+                        const paySms = renderMessageTemplate(
+                          resolveMessageTemplate(settings, 'payment_confirmation', custMsgLang, 'sms'),
+                          payVars
+                        );
+                        const payWa = renderMessageTemplate(
+                          resolveMessageTemplate(settings, 'payment_confirmation', custMsgLang, 'whatsapp'),
+                          payVars
+                        );
+                        return (
+                          <div className="p-4 bg-[#EEF7F3] border-2 border-[#0B6E52] rounded-xl space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div>
+                                <p className="text-sm font-bold text-[#064030]">
+                                  {t(lang, '✓ টাকা পরিশোধ সম্পন্ন হয়েছে — গ্রাহককে মেসেজ পাঠান', '✓ Payment Recorded — Send Customer Confirmation')}
+                                </p>
+                                <p className="text-xs text-[#273D35] mt-0.5 tabular-nums">
+                                  {t(
+                                    lang,
+                                    `পূর্বের বাকি: ${formatBDT(lastCollectedPayment.prevBalance)} · আজ পরিশোধ: ${formatBDT(lastCollectedPayment.amount)} · অবশিষ্ট ব্যালেন্স: `,
+                                    `Previous: ${formatBDT(lastCollectedPayment.prevBalance)} · Paid: ${formatBDT(lastCollectedPayment.amount)} · Remaining: `
+                                  )}
+                                  <strong className={lastCollectedPayment.remainingBalance > 0 ? 'text-[#B91C1C]' : 'text-[#0B6E52]'}>
+                                    {formatBDT(lastCollectedPayment.remainingBalance)}
+                                  </strong>
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => window.print()}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-white border border-[#0B6E52] text-[#064030] rounded-lg hover:bg-[#DCF0E7]"
+                              >
+                                <Printer className="w-3.5 h-3.5" />
+                                {t(lang, 'রসিদ প্রিন্ট', 'Print Slip')}
+                              </button>
+                            </div>
+                            <p className="text-xs bg-white border border-[#C6E3D7] rounded-lg p-2.5 text-[#0F1F1A] whitespace-pre-line">
+                              {paySms}
+                            </p>
+                            <ManualMessageActions
+                              lang={lang}
+                              phone={lastCollectedPayment.phone}
+                              message={paySms}
+                              smsMessage={paySms}
+                              whatsappMessage={payWa}
+                              compact
+                              onAction={(channel, method, sentBody) => {
+                                if (method === 'copy') return;
+                                props.onSendMessage({
+                                  channel,
+                                  recipientPhone: lastCollectedPayment.phone,
+                                  recipientName: lastCollectedPayment.customerName,
+                                  template: 'payment_confirmation',
+                                  body: sentBody,
+                                  hasConsent:
+                                    channel === 'whatsapp'
+                                      ? selectedCustomer.whatsappConsent
+                                      : selectedCustomer.smsConsent,
+                                }).catch(() => null);
+                              }}
+                            />
+                          </div>
+                        );
+                      })()}
+
+                      {/* Ledger & Payment History Statement with Filter */}
+                      <div className="space-y-2 pt-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#0F1F1A]">
+                            {t(lang, 'লেনদেন ও পরিশোধের বিস্তারিত হিস্ট্রি', 'Transaction & Payment History')}
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {(
+                              [
+                                ['all', t(lang, `সব (${selectedLedger.length})`, `All (${selectedLedger.length})`)],
+                                [
+                                  'payments',
+                                  t(
+                                    lang,
+                                    `শুধু পরিশোধ (${selectedLedger.filter((e) => e.type === 'payment' || e.type === 'waiver').length})`,
+                                    `Payments (${selectedLedger.filter((e) => e.type === 'payment' || e.type === 'waiver').length})`
+                                  ),
+                                ],
+                                [
+                                  'debits',
+                                  t(
+                                    lang,
+                                    `বাকি/ইন্টারেস্ট (${selectedLedger.filter((e) => e.debit > 0).length})`,
+                                    `Debits (${selectedLedger.filter((e) => e.debit > 0).length})`
+                                  ),
+                                ],
+                              ] as const
+                            ).map(([id, label]) => (
+                              <button
+                                key={id}
+                                type="button"
+                                onClick={() => setLedgerTypeFilter(id)}
+                                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border ${
+                                  ledgerTypeFilter === id
+                                    ? 'bg-[#0B6E52] text-white border-[#0B6E52]'
+                                    : 'bg-white text-[#4C635A] border-[#D8E3DE]'
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
                       <div className="divide-y divide-[#EDF2F0] text-xs tabular-nums">
-                        {selectedLedger.map((e) => (
+                        {filteredSelectedLedger.map((e) => (
                           <div
                             key={e.id}
                             className={`py-2 px-1.5 flex justify-between gap-2 rounded ${
-                              e.type === 'interest' ? 'bg-[#FEF8EC] text-[#7A4900]' : e.type === 'payment' ? 'text-[#0B6E52]' : ''
+                              e.type === 'interest'
+                                ? 'bg-[#FEF8EC] text-[#7A4900]'
+                                : e.type === 'waiver'
+                                  ? 'bg-[#ECFDF5] text-[#047857]'
+                                  : e.type === 'payment'
+                                    ? 'text-[#0B6E52]'
+                                    : ''
                             }`}
                           >
                             <span>
@@ -2437,9 +3237,11 @@ export function AdminErpView(props: AdminErpViewProps) {
                               <strong className="uppercase">
                                 {e.type === 'interest'
                                   ? t(lang, 'ইন্টারেস্ট', 'INTEREST')
-                                  : e.type === 'payment'
-                                    ? t(lang, 'পরিশোধ', 'PAYMENT')
-                                    : e.type}
+                                  : e.type === 'waiver'
+                                    ? t(lang, 'মুকুব', 'WAIVER')
+                                    : e.type === 'payment'
+                                      ? t(lang, 'পরিশোধ', 'PAYMENT')
+                                      : e.type}
                               </strong>{' '}
                               · {e.reference}{e.note ? ` (${e.note})` : ''}
                             </span>
@@ -2448,9 +3250,10 @@ export function AdminErpView(props: AdminErpViewProps) {
                             </span>
                           </div>
                         ))}
-                        {selectedLedger.length === 0 && (
-                          <p className="py-6 text-center text-[#6E857C]">No ledger entries yet.</p>
+                        {filteredSelectedLedger.length === 0 && (
+                          <p className="py-6 text-center text-[#6E857C]">No ledger entries in this filter.</p>
                         )}
+                      </div>
                       </div>
                     </>
                   ) : (
@@ -2458,6 +3261,8 @@ export function AdminErpView(props: AdminErpViewProps) {
                   )}
                 </div>
               </div>
+                </>
+              )}
             </div>
           );
         })()}
@@ -2546,64 +3351,25 @@ export function AdminErpView(props: AdminErpViewProps) {
         )}
 
         {tab === 'messaging' && (
-          <div className="space-y-6">
-            <h1 className="text-2xl font-bold">SMS & Official WhatsApp Communication Center</h1>
-            <div className="bg-white border border-[#D8E3DE] rounded-xl p-5 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <select value={msgChannel} onChange={(e) => setMsgChannel(e.target.value as 'sms' | 'whatsapp')} className="px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg bg-white">
-                  <option value="sms">SMS Gateway</option>
-                  <option value="whatsapp">WhatsApp Business</option>
-                </select>
-                <input value={msgPhone} onChange={(e) => setMsgPhone(e.target.value)} placeholder="01XXXXXXXXX" className="px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-                <select value={msgTemplate} onChange={(e) => setMsgTemplate(e.target.value)} className="px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg bg-white">
-                  <option value="order_confirmation">Order Confirmation</option>
-                  <option value="payment_confirmation">Payment Confirmation</option>
-                  <option value="due_reminder">Due Reminder</option>
-                  <option value="delivery_update">Delivery Update</option>
-                  <option value="promotion">Promotional (Consent Required)</option>
-                </select>
-              </div>
-              <textarea rows={2} value={msgBody} onChange={(e) => setMsgBody(e.target.value)} placeholder="Message text..." className="w-full px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-              <div className="flex items-center justify-between gap-4">
-                <label className="text-xs text-[#4C635A] flex items-center gap-2">
-                  <input type="checkbox" checked={msgConsent} onChange={(e) => setMsgConsent(e.target.checked)} />
-                  Customer consent confirmed
-                </label>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    if (!msgPhone.trim() || !msgBody.trim()) return;
-                    await props.onSendMessage({
-                      channel: msgChannel,
-                      recipientPhone: msgPhone.trim(),
-                      recipientName: msgPhone.trim(),
-                      template: msgTemplate,
-                      body: msgBody.trim(),
-                      hasConsent: msgConsent,
-                    });
-                    setMsgBody('');
-                    setStatusMsg('Message dispatched through server adapter (logged honestly if provider is not connected).');
-                  }}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-[#0B6E52] rounded-lg"
-                >
-                  Send Message
-                </button>
-              </div>
-            </div>
+          <MessagingCenterTab
+            lang={lang}
+            settings={settings}
+            customers={customers}
+            messages={messages}
+            onSaveSettings={props.onSaveSettings}
+            onSendMessage={props.onSendMessage}
+            onStatus={(msg) => setStatusMsg(msg)}
+          />
+        )}
 
-            <div className="bg-white border border-[#D8E3DE] rounded-xl p-5">
-              <h2 className="font-semibold mb-3">Communication History</h2>
-              <div className="divide-y divide-[#EDF2F0] text-xs">
-                {messages.map((m) => (
-                  <div key={m.id} className="py-2 flex justify-between gap-2">
-                    <span>[{m.channel.toUpperCase()}] {m.recipientPhone} · {m.template}</span>
-                    <span className="font-mono">{m.status}</span>
-                  </div>
-                ))}
-                {messages.length === 0 && <p className="py-4 text-[#6E857C]">No messages logged yet.</p>}
-              </div>
-            </div>
-          </div>
+        {tab === 'support' && (
+          <SupportInboxTab
+            lang={lang}
+            settings={settings}
+            threads={supportThreads}
+            onSaveSettings={props.onSaveSettings}
+            onStatus={(msg) => setStatusMsg(msg)}
+          />
         )}
 
         {tab === 'accounting' && (
@@ -2848,136 +3614,43 @@ export function AdminErpView(props: AdminErpViewProps) {
         )}
 
         {tab === 'settings' && (
-          <div className="space-y-6">
-            <h1 className="text-2xl font-bold">{t(lang, 'দোকানের লোগো, অ্যাপ ব্যানার ও সেটিংস', 'Shop Logo, Mini-Banner & Settings')}</h1>
-
-            {/* Shop Logo & Identity */}
-            <div className="bg-white border border-[#D8E3DE] rounded-xl p-6 space-y-5">
-              <h2 className="font-semibold text-[#0F1F1A]">{t(lang, 'দোকানের লোগো ও পরিচয়', 'Shop Logo & Identity')}</h2>
-              <div className="flex flex-col sm:flex-row items-start sm:items-center gap-4">
-                <div className="w-20 h-20 rounded-xl border border-[#D8E3DE] bg-[#F4F7F5] overflow-hidden flex items-center justify-center shrink-0">
-                  {isSafeMediaUrl(draftSettings.logoUrl) ? (
-                    <img src={draftSettings.logoUrl} alt="Logo" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                  ) : (
-                    <span className="text-xs text-[#6E857C]">No Logo</span>
-                  )}
-                </div>
-                <div className="flex-1 w-full space-y-2">
-                  <div className="flex gap-2">
-                    <input
-                      value={draftSettings.logoUrl || ''}
-                      onChange={(e) => setDraftSettings({ ...draftSettings, logoUrl: e.target.value })}
-                      placeholder="https://... logo URL"
-                      className="flex-1 px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg"
-                    />
-                    <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#EEF7F3] text-[#0B6E52] rounded-lg hover:bg-[#DCF2E9] shrink-0">
-                      <ImagePlus className="w-4 h-4" /> Upload Logo
-                      <input
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => handleImageUpload(e.target.files?.[0], (url) => setDraftSettings((s) => ({ ...s, logoUrl: url })), 320)}
-                      />
-                    </label>
-                  </div>
-                  <p className="text-xs text-[#6E857C]">
-                    {t(lang, 'লোগোটি হেডার, ফুটার, অ্যাডমিন সাইডবার এবং ৫৮মিমি রসিদে দেখা যাবে।', 'Displayed in Header, Footer, Admin Sidebar, and 58mm thermal receipts.')}
-                  </p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs text-[#4C635A] mb-1">Business Name (EN)</label>
-                  <input value={draftSettings.businessName} onChange={(e) => setDraftSettings({ ...draftSettings, businessName: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-xs text-[#4C635A] mb-1">Business Name (BN)</label>
-                  <input value={draftSettings.businessNameBn} onChange={(e) => setDraftSettings({ ...draftSettings, businessNameBn: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-xs text-[#4C635A] mb-1">Phone</label>
-                  <input value={draftSettings.phone} onChange={(e) => setDraftSettings({ ...draftSettings, phone: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-                </div>
-                <div>
-                  <label className="block text-xs text-[#4C635A] mb-1">Email</label>
-                  <input value={draftSettings.email} onChange={(e) => setDraftSettings({ ...draftSettings, email: e.target.value })} className="w-full px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-                </div>
-              </div>
-            </div>
-
-            {/* Compact App Mini-Banner Editor */}
-            <div className="bg-white border border-[#D8E3DE] rounded-xl p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="font-semibold text-[#0F1F1A]">{t(lang, 'অ্যাপসের ছোট ব্যানার সেটিংস', 'Compact App Mini-Banner')}</h2>
-                <label className="inline-flex items-center gap-2 text-xs text-[#273D35]">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(draftSettings.miniBannerEnabled)}
-                    onChange={(e) => setDraftSettings({ ...draftSettings, miniBannerEnabled: e.target.checked })}
-                  />
-                  Show on Homepage
-                </label>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <input value={draftSettings.miniBannerTitleBn || ''} onChange={(e) => setDraftSettings({ ...draftSettings, miniBannerTitleBn: e.target.value })} placeholder="ব্যানার শিরোনাম (বাংলা)" className="px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-                <input value={draftSettings.miniBannerTitle || ''} onChange={(e) => setDraftSettings({ ...draftSettings, miniBannerTitle: e.target.value })} placeholder="Banner Title (EN)" className="px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-                <input value={draftSettings.miniBannerSubtitleBn || ''} onChange={(e) => setDraftSettings({ ...draftSettings, miniBannerSubtitleBn: e.target.value })} placeholder="ব্যানার বিবরণ (বাংলা)" className="px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-                <input value={draftSettings.miniBannerSubtitle || ''} onChange={(e) => setDraftSettings({ ...draftSettings, miniBannerSubtitle: e.target.value })} placeholder="Banner Subtitle (EN)" className="px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg" />
-              </div>
-              <div className="flex gap-2">
-                <input
-                  value={draftSettings.miniBannerImageUrl || ''}
-                  onChange={(e) => setDraftSettings({ ...draftSettings, miniBannerImageUrl: e.target.value })}
-                  placeholder="Mini-banner image URL"
-                  className="flex-1 px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg"
-                />
-                <label className="cursor-pointer inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-[#EEF7F3] text-[#0B6E52] rounded-lg shrink-0">
-                  <ImagePlus className="w-4 h-4" /> Upload
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={(e) => handleImageUpload(e.target.files?.[0], (url) => setDraftSettings((s) => ({ ...s, miniBannerImageUrl: url })), 480)}
-                  />
-                </label>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={async () => {
-                  const next = { ...draftSettings, receiptConfig: draftReceipt, updatedAt: new Date().toISOString() };
-                  await props.onSaveSettings(next);
-                  setStatusMsg(t(lang, 'সকল সেটিংস, লোগো ও ব্যানার সংরক্ষণ করা হয়েছে।', 'Branding, logo, mini-banner, and settings saved.'));
-                }}
-                className="px-6 py-2.5 text-sm font-semibold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942]"
-              >
-                {t(lang, 'সেটিংস সেভ করুন', 'Save All Settings')}
-              </button>
-              <button
-                type="button"
-                onClick={() => exportJsonBackup('rubaiya-pharmacy-backup.json', { settings: draftSettings, products, batches, suppliers, orders, customers, accounts, journalEntries, expenses })}
-                className="px-5 py-2.5 text-sm font-medium border border-[#D8E3DE] bg-white rounded-lg hover:bg-[#F4F7F5]"
-              >
-                Download JSON Backup
-              </button>
-            </div>
-
-            <div className="bg-white border border-[#D8E3DE] rounded-xl p-5">
-              <h2 className="font-semibold mb-3">Recent Audit Logs</h2>
-              <div className="divide-y divide-[#EDF2F0] text-xs">
-                {auditLogs.slice(0, 20).map((log) => (
-                  <div key={log.id} className="py-2 flex justify-between gap-2">
-                    <span>{log.action} · {log.entity} · {log.details}</span>
-                    <span className="text-[#6E857C]">{log.actorEmail}</span>
-                  </div>
-                ))}
-                {auditLogs.length === 0 && <p className="py-4 text-[#6E857C]">No audit log entries recorded yet.</p>}
-              </div>
-            </div>
-          </div>
+          <SettingsCenterTab
+            lang={lang}
+            draftSettings={draftSettings}
+            setDraftSettings={setDraftSettings}
+            products={products}
+            auditLogs={auditLogs}
+            onUploadImage={handleImageUpload}
+            onSaveAll={async () => {
+              const next: BusinessSettings = {
+                ...draftSettings,
+                receiptConfig: draftReceipt,
+                updatedAt: new Date().toISOString(),
+              };
+              await props.onSaveSettings(next);
+              setStatusMsg(
+                t(
+                  lang,
+                  'সকল সেটিংস, ঠিকানা, ব্যানার, ফ্ল্যাশ সেল ও মেনু লেবেল সংরক্ষণ করা হয়েছে।',
+                  'All settings, address, banners, flash sale, and menu labels saved.'
+                )
+              );
+            }}
+            onDownloadBackup={() =>
+              exportJsonBackup('rubaiya-pharmacy-backup.json', {
+                settings: draftSettings,
+                products,
+                batches,
+                suppliers,
+                orders,
+                customers,
+                accounts,
+                journalEntries,
+                expenses,
+              })
+            }
+            onOpenPrinterSetup={() => setPrinterSetupOpen(true)}
+          />
         )}
       </main>
 
@@ -2991,6 +3664,36 @@ export function AdminErpView(props: AdminErpViewProps) {
             config={draftReceipt}
           />
         </div>
+      )}
+
+      {printerSetupOpen && (
+        <PrinterSetupModal
+          lang={lang}
+          settings={draftSettings}
+          previewOrder={SAMPLE_RECEIPT_ORDER}
+          onClose={() => setPrinterSetupOpen(false)}
+          onSaveSettings={async (next) => {
+            setDraftSettings(next);
+            if (next.receiptConfig) setDraftReceipt(next.receiptConfig);
+            await props.onSaveSettings(next);
+          }}
+          onApplied={(nextCfg, msg) => {
+            setDraftReceipt(nextCfg);
+            if (msg) setStatusMsg(msg);
+          }}
+        />
+      )}
+
+      {invoiceScannerOpen && (
+        <InvoiceScannerPanel
+          lang={lang}
+          products={products}
+          productInternals={productInternals}
+          suppliers={suppliers}
+          onClose={() => setInvoiceScannerOpen(false)}
+          onRecordBatchPurchase={props.onRecordBatchPurchase}
+          onStatus={setStatusMsg}
+        />
       )}
     </div>
   );

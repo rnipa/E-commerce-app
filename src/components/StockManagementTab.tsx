@@ -4,6 +4,7 @@ import {
   ClipboardCheck,
   Download,
   FileDown,
+  FileScan,
   Folder,
   History,
   Pencil,
@@ -34,6 +35,7 @@ interface StockManagementTabProps {
   stockMovements: StockMovement[];
   onAdjustStock: (product: Product, newStock: number, reason: string) => Promise<void>;
   onRefreshStock: () => Promise<void>;
+  onOpenInvoiceScanner?: () => void;
   onStatus: (msg: string) => void;
 }
 
@@ -50,6 +52,7 @@ export function StockManagementTab({
   stockMovements,
   onAdjustStock,
   onRefreshStock,
+  onOpenInvoiceScanner,
   onStatus,
 }: StockManagementTabProps) {
   const [treeMode, setTreeMode] = useState<TreeMode>('category');
@@ -359,6 +362,17 @@ export function StockManagementTab({
           <Pencil className="w-4 h-4 mb-0.5" />
           {t(lang, 'কুইক স্টক', 'Quick inventory')}
         </button>
+
+        {onOpenInvoiceScanner && (
+          <button
+            type="button"
+            onClick={onOpenInvoiceScanner}
+            className="inline-flex flex-col items-center justify-center min-w-[96px] px-3 py-1.5 text-[11px] font-semibold text-white bg-[#0B6E52] hover:bg-[#095942] rounded-lg shadow-sm"
+          >
+            <FileScan className="w-4 h-4 mb-0.5" />
+            {t(lang, 'ইনভয়েস স্ক্যান', 'Scan invoice')}
+          </button>
+        )}
 
         {/* Live Status Counter Squares (matching reference) */}
         <div className="ml-auto flex items-center gap-1.5 text-[11px] font-bold tabular-nums pr-1">

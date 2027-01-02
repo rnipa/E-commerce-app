@@ -25,6 +25,7 @@ import {
   saveDocSafe,
   updateDocSafe,
 } from './lib/firestoreStore';
+import type { BatchPurchasePayload, BatchPurchaseResult } from './lib/invoiceMatch';
 import {
   DEFAULT_SETTINGS,
   INITIAL_ACCOUNTS,
@@ -80,10 +81,25 @@ export default function App() {
     }
   });
   const [cachedSnapshot] = useState(() => readCachedCatalog());
-  const [workspace, setWorkspace] = useState<AppWorkspace>('storefront');
+  const [workspace, setWorkspace] = useState<AppWorkspace>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('app') === 'customer' || /RubaiyaCustomerApp/i.test(navigator.userAgent)) {
+        return 'storefront';
+      }
+      if (params.get('pos') === '1' || params.get('workspace') === 'pos') {
+        return 'pos';
+      }
+    } catch {
+      // ignore
+    }
+    return 'storefront';
+  });
   const [lang, setLang] = useState<Language>(() => readCachedLanguage());
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [, setAuthRevision] = useState(0);
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
 
   // Public catalog state (instant 0ms hydration from cached real data when available)
   const [settings, setSettings] = useState<BusinessSettings>(
@@ -144,11 +160,23 @@ export default function App() {
   }, [lang]);
 
   useEffect(() => {
+    if (settings.primaryColor && /^#[0-9a-fA-F]{6}$/.test(settings.primaryColor)) {
+      document.documentElement.style.setProperty('--color-pharmacy-700', settings.primaryColor);
+    }
+  }, [settings.primaryColor]);
+
+  useEffect(() => {
     const unsub = onAuthStateChanged(auth, (u) => {
       setUser(u);
       setAuthReady(true);
     });
     return unsub;
+  }, []);
+
+  useEffect(() => {
+    const onQuota = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuota);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
   }, []);
 
   const fetchPublicCatalog = () => {
@@ -287,6 +315,44 @@ export default function App() {
     };
     await saveDocSafe('auditLogs', entry.id, entry as unknown as Record<string, unknown>);
     setAuditLogs((prev) => [entry, ...prev]);
+  };
+
+  const handleSaveCustomer = async (cust: Customer, openingDue = 0) => {
+    const today = todayDhakaIso();
+    const normalized: Customer = {
+      ...cust,
+      dueOver500Since:
+        cust.dueBalance > INTEREST_MIN_BALANCE
+          ? (cust.dueOver500Since || today)
+          : '',
+      lastInterestAppliedAt:
+        cust.dueBalance > INTEREST_MIN_BALANCE
+          ? (cust.lastInterestAppliedAt || '')
+          : '',
+    };
+    await saveDocSafe('customers', normalized.id, normalized as unknown as Record<string, unknown>);
+    setCustomers((prev) => [normalized, ...prev.filter((c) => c.id !== normalized.id)]);
+    if (openingDue > 0) {
+      const entry: CustomerLedgerEntry = {
+        id: `led-open-${Date.now()}`,
+        customerId: normalized.id,
+        date: normalized.dueOver500Since || today,
+        type: 'opening',
+        reference: `OPEN-${String(Date.now()).slice(-4)}`,
+        debit: openingDue,
+        credit: 0,
+        runningBalance: normalized.dueBalance,
+        note: 'Opening due balance',
+      };
+      await saveDocSafe('customerLedger', entry.id, entry as unknown as Record<string, unknown>);
+      setCustomerLedger((prev) => [entry, ...prev]);
+    }
+    await recordAudit(
+      'SAVE_CUSTOMER',
+      'customers',
+      `${normalized.name} (${normalized.phone}, interest=${normalized.interestRatePercent || 0}%)`,
+      normalized.id
+    );
   };
 
   const handleSendMessage = async (msg: {
@@ -439,6 +505,22 @@ export default function App() {
 
   return (
     <ErrorBoundary>
+      {mapsQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm no-print">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
       {workspace === 'storefront' && (
         <>
           <StorefrontView
@@ -456,6 +538,10 @@ export default function App() {
             isAdmin={isAdmin}
             onSignIn={handleSignIn}
             onSignOut={handleSignOut}
+            onAuthChanged={() => {
+              setUser(auth.currentUser);
+              setAuthRevision((v) => v + 1);
+            }}
             onAddToCart={handleAddToCart}
             onOpenCart={() => setCartOpen(true)}
             onOrderCreated={(ord) => {
@@ -506,6 +592,13 @@ export default function App() {
           onBack={() => setWorkspace('storefront')}
           onOpenSalesHistory={() => setWorkspace('admin')}
           onSendReceiptLog={handleSendMessage}
+          onSaveCustomer={handleSaveCustomer}
+          onSaveSettings={async (next) => {
+            await saveDocSafe('settings', 'business', next as unknown as Record<string, unknown>);
+            setSettings(next);
+            writeCachedCatalog({ products, zones, coupons, settings: next });
+            await recordAudit('UPDATE_SETTINGS', 'settings', 'Updated 58mm printer & receipt settings', 'business');
+          }}
           onCompleteSale={handlePosCompleteSale}
         />
       )}
@@ -788,8 +881,10 @@ export default function App() {
             const updatedCust: Customer = {
               ...cust,
               dueBalance: nextBal,
-              dueOver500Since: clearedThreshold ? '' : (cust.dueOver500Since || today),
-              lastInterestAppliedAt: clearedThreshold ? '' : (cust.lastInterestAppliedAt || ''),
+              lastPaymentDate: today,
+              // Any payment resets the 30-day grace clock starting from the payment date!
+              dueOver500Since: clearedThreshold ? '' : today,
+              lastInterestAppliedAt: '',
             };
             await saveDocSafe('customers', cust.id, updatedCust as unknown as Record<string, unknown>);
             setCustomers((prev) => prev.map((c) => (c.id === cust.id ? updatedCust : c)));
@@ -802,44 +897,86 @@ export default function App() {
               debit: 0,
               credit: amount,
               runningBalance: nextBal,
-              note: clearedThreshold ? 'বাকি ৳৫০০-এর নিচে নেমে যাওয়ায় ইন্টারেস্ট চক্র বন্ধ' : 'আংশিক পরিশোধ',
+              note: clearedThreshold
+                ? 'বাকি ৳৫০০ বা তার নিচে নেমে যাওয়ায় ইন্টারেস্ট বন্ধ'
+                : 'আংশিক পরিশোধ — আজ থেকে নতুন ৩০ দিনের মেয়াদ শুরু',
             };
             await saveDocSafe('customerLedger', entry.id, entry as unknown as Record<string, unknown>);
             setCustomerLedger((prev) => [entry, ...prev]);
-            await recordAudit('COLLECT_DUE', 'customers', `${cust.name} paid ${amount} BDT (bal: ${nextBal})`, cust.id);
+            await recordAudit('COLLECT_DUE', 'customers', `${cust.name} paid ${amount} BDT (bal: ${nextBal}, clock reset to ${today})`, cust.id);
           }}
-          onSaveCustomer={async (cust, openingDue = 0) => {
+          onWaiveInterest={async (cust, amount, reason, resetGracePeriod) => {
             const today = todayDhakaIso();
-            const normalized: Customer = {
+            const waiveAmt = Number(Math.min(cust.dueBalance, Math.max(0, amount)).toFixed(2));
+            if (waiveAmt <= 0 && !resetGracePeriod) return;
+            const nextBal = Number(Math.max(0, cust.dueBalance - waiveAmt).toFixed(2));
+            const clearedThreshold = nextBal <= INTEREST_MIN_BALANCE;
+            const updatedCust: Customer = {
               ...cust,
-              dueOver500Since:
-                cust.dueBalance > INTEREST_MIN_BALANCE
-                  ? (cust.dueOver500Since || today)
-                  : '',
-              lastInterestAppliedAt:
-                cust.dueBalance > INTEREST_MIN_BALANCE
-                  ? (cust.lastInterestAppliedAt || '')
-                  : '',
+              dueBalance: nextBal,
+              interestWaivedAmount: Number(((cust.interestWaivedAmount || 0) + waiveAmt).toFixed(2)),
+              ...(resetGracePeriod || clearedThreshold
+                ? {
+                    dueOver500Since: clearedThreshold ? '' : today,
+                    lastInterestAppliedAt: '',
+                  }
+                : {}),
             };
-            await saveDocSafe('customers', normalized.id, normalized as unknown as Record<string, unknown>);
-            setCustomers((prev) => [normalized, ...prev.filter((c) => c.id !== normalized.id)]);
-            if (openingDue > 0) {
+            await saveDocSafe('customers', cust.id, updatedCust as unknown as Record<string, unknown>);
+            setCustomers((prev) => prev.map((c) => (c.id === cust.id ? updatedCust : c)));
+            const ts = Date.now();
+            if (waiveAmt > 0) {
               const entry: CustomerLedgerEntry = {
-                id: `led-open-${Date.now()}`,
-                customerId: normalized.id,
-                date: normalized.dueOver500Since || today,
-                type: 'opening',
-                reference: `OPEN-${String(Date.now()).slice(-4)}`,
-                debit: openingDue,
-                credit: 0,
-                runningBalance: normalized.dueBalance,
-                note: 'Opening due balance',
+                id: `led-waive-${ts}`,
+                customerId: cust.id,
+                ...(cust.uid ? { customerUid: cust.uid } : {}),
+                date: today,
+                type: 'waiver',
+                reference: `WVE-${String(ts).slice(-5)}`,
+                debit: 0,
+                credit: waiveAmt,
+                runningBalance: nextBal,
+                note: `ইন্টারেস্ট মুকুব: ${reason.trim() || 'মালিক কর্তৃক মওকুফ'}${resetGracePeriod && !clearedThreshold ? ' (নতুন ৩০ দিন সময়)' : ''}`,
               };
               await saveDocSafe('customerLedger', entry.id, entry as unknown as Record<string, unknown>);
               setCustomerLedger((prev) => [entry, ...prev]);
+              const je: JournalEntry = {
+                id: `je-wve-${cust.id}-${ts}`,
+                entryNumber: `JE-WVE-${String(ts).slice(-5)}`,
+                date: today,
+                description: `Interest Waiver — ${cust.name} (${reason.trim() || 'Owner waiver'})`,
+                channel: 'general',
+                referenceId: cust.id,
+                lines: [
+                  { accountCode: '4050', accountName: 'Interest Income (Overdue Credit)', debit: waiveAmt, credit: 0 },
+                  { accountCode: '1020', accountName: 'Accounts Receivable (Customer Due)', debit: 0, credit: waiveAmt },
+                ],
+                totalDebit: waiveAmt,
+                totalCredit: waiveAmt,
+                status: 'posted',
+              };
+              await postBalancedJournal(je);
+              setJournalEntries((prev) => [je, ...prev]);
             }
-            await recordAudit('SAVE_CUSTOMER', 'customers', `${normalized.name} (${normalized.phone}, interest=${normalized.interestRatePercent || 0}%)`, normalized.id);
+            await recordAudit(
+              'WAIVE_INTEREST',
+              'customers',
+              `Waived ${waiveAmt} BDT interest for ${cust.name} (${reason.trim() || 'Owner waiver'})${resetGracePeriod ? ' + reset 30-day clock' : ''}`,
+              cust.id
+            );
           }}
+          onDeleteCustomer={async (customerId) => {
+            const target = customers.find((c) => c.id === customerId);
+            await deleteDocSafe('customers', customerId);
+            setCustomers((prev) => prev.filter((c) => c.id !== customerId));
+            await recordAudit(
+              'DELETE_CUSTOMER',
+              'customers',
+              `Deleted customer ${target ? `${target.name} (${target.phone}, due=${target.dueBalance})` : customerId}`,
+              customerId
+            );
+          }}
+          onSaveCustomer={handleSaveCustomer}
           onRunInterestCheck={async () => {
             const plan = computeOverdueInterestBatch(customers, todayDhakaIso());
             if (plan.chargedCustomerCount === 0) {
@@ -993,6 +1130,265 @@ export default function App() {
             setJournalEntries((prev) => [je, ...prev]);
             await recordAudit('RECORD_PURCHASE', 'purchases', `${invoiceNumber}: ${prod.name} x${payload.qty} (${totalAmount} BDT)`, purchaseId);
           }}
+          onRecordBatchPurchase={async (payload: BatchPurchasePayload): Promise<BatchPurchaseResult> => {
+            const ts = Date.now();
+            const today = payload.date || todayDhakaIso();
+            const invoiceNumber = payload.invoiceNumber.trim() || `INV-${String(ts).slice(-6)}`;
+
+            // Resolve or create supplier once so payableBalance updates cumulatively
+            let sup: Supplier | undefined;
+            let createdSupplier = false;
+            if (payload.supplierId) {
+              sup = suppliers.find((s) => s.id === payload.supplierId);
+            }
+            if (!sup && payload.newSupplier?.name.trim()) {
+              sup = {
+                id: `sup-${ts}`,
+                name: payload.newSupplier.name.trim(),
+                phone: payload.newSupplier.phone.trim() || 'N/A',
+                email: payload.newSupplier.email?.trim() || '',
+                address: payload.newSupplier.address?.trim() || '',
+                payableBalance: 0,
+              };
+              createdSupplier = true;
+            }
+            if (!sup) {
+              throw new Error('Supplier is required to record this invoice.');
+            }
+
+            const validItems = payload.items.filter((it) => it.qty > 0 && it.unitCost > 0);
+            if (validItems.length === 0) {
+              throw new Error('At least one valid item with positive qty and cost is required.');
+            }
+
+            const totalAmount = Number(
+              validItems.reduce((sum, it) => sum + Number((it.qty * it.unitCost).toFixed(2)), 0).toFixed(2)
+            );
+            const paidAmount = Math.min(totalAmount, Math.max(0, Number(payload.paidAmount) || 0));
+            const dueAmount = Math.max(0, Number((totalAmount - paidAmount).toFixed(2)));
+
+            const newBatches: Batch[] = [];
+            const newPurchases: Purchase[] = [];
+            const newMovements: StockMovement[] = [];
+            const updatedProductsMap = new Map<string, Product>();
+            const createdProductsList: Product[] = [];
+            const updatedInternalsMap = new Map<string, ProductInternal>();
+            const writeOps: Promise<unknown>[] = [];
+
+            let remainingPaid = paidAmount;
+            let createdProducts = 0;
+
+            validItems.forEach((it, idx) => {
+              const lineTotal = Number((it.qty * it.unitCost).toFixed(2));
+              const isLast = idx === validItems.length - 1;
+              const linePaid = isLast
+                ? Number(Math.min(lineTotal, Math.max(0, remainingPaid)).toFixed(2))
+                : totalAmount > 0
+                  ? Number(Math.min(lineTotal, (lineTotal / totalAmount) * paidAmount).toFixed(2))
+                  : 0;
+              remainingPaid = Math.max(0, Number((remainingPaid - linePaid).toFixed(2)));
+              const lineDue = Math.max(0, Number((lineTotal - linePaid).toFixed(2)));
+
+              let prod: Product | undefined;
+              if (it.existingProductId) {
+                prod = updatedProductsMap.get(it.existingProductId) || products.find((p) => p.id === it.existingProductId);
+              }
+
+              let isNewProd = false;
+              if (!prod && it.newProduct?.name.trim()) {
+                isNewProd = true;
+                createdProducts += 1;
+                const np = it.newProduct;
+                const prodId = `prod-${ts}-${idx}`;
+                const skuBase = np.name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 5) || 'MED';
+                const newSelling = np.sellingPrice > 0 ? np.sellingPrice : Number((it.unitCost * 1.15).toFixed(2));
+                prod = {
+                  id: prodId,
+                  name: np.name.trim(),
+                  bnName: (np.bnName || np.name).trim(),
+                  brand: np.name.trim().split(' ')[0] || np.name.trim(),
+                  generic: np.generic?.trim() || '',
+                  category: np.category || 'medicines',
+                  manufacturer: np.manufacturer?.trim() || sup!.name,
+                  strength: np.strength?.trim() || '',
+                  dosageForm: np.dosageForm?.trim() || 'Tablet',
+                  packSize: np.packSize?.trim() || '',
+                  barcode: `89${String(ts).slice(-8)}${String(idx).padStart(2, '0')}`,
+                  sku: `${skuBase}-${String(ts).slice(-4)}${idx}`,
+                  imageUrl: '',
+                  description: '',
+                  bnDescription: '',
+                  sellingPrice: newSelling,
+                  availableStock: 0,
+                  reservedStock: 0,
+                  reorderLevel: 10,
+                  rxRequired: false,
+                  featured: false,
+                  bestSeller: false,
+                  newArrival: true,
+                  onlineVisible: true,
+                };
+              }
+
+              if (!prod) return;
+
+              const nextStock = prod.availableStock + it.qty;
+              const nextSellingPrice =
+                it.newSellingPrice && it.newSellingPrice > 0 ? it.newSellingPrice : prod.sellingPrice;
+              const updatedProd: Product = {
+                ...prod,
+                availableStock: nextStock,
+                sellingPrice: nextSellingPrice,
+              };
+              updatedProductsMap.set(updatedProd.id, updatedProd);
+              if (isNewProd) {
+                createdProductsList.push(updatedProd);
+              }
+
+              const batchId = `batch-${ts}-${idx}`;
+              const purchaseId = `pur-${ts}-${idx}`;
+              const batchNumber = it.batchNumber.trim() || `B-${String(ts).slice(-5)}-${idx + 1}`;
+              const newBatch: Batch = {
+                id: batchId,
+                productId: updatedProd.id,
+                productName: updatedProd.name,
+                batchNumber,
+                supplierId: sup!.id,
+                purchaseDate: today,
+                mfgDate: today,
+                expiryDate: it.expiryDate,
+                purchasePrice: it.unitCost,
+                sellingPrice: nextSellingPrice,
+                initialQty: it.qty,
+                availableQty: it.qty,
+                status: 'active',
+              };
+              newBatches.push(newBatch);
+
+              const updatedInternal: ProductInternal = {
+                productId: updatedProd.id,
+                purchasePrice: it.unitCost,
+                supplierId: sup!.id,
+                supplierName: sup!.name,
+                updatedAt: new Date().toISOString(),
+              };
+              updatedInternalsMap.set(updatedProd.id, updatedInternal);
+
+              const newPurchase: Purchase = {
+                id: purchaseId,
+                invoiceNumber,
+                supplierId: sup!.id,
+                supplierName: sup!.name,
+                type: 'invoice',
+                totalAmount: lineTotal,
+                paidAmount: linePaid,
+                dueAmount: lineDue,
+                status: lineDue === 0 ? 'paid' : linePaid > 0 ? 'partial' : 'due',
+                date: today,
+                productId: updatedProd.id,
+                productName: updatedProd.name,
+                batchId,
+                batchNumber,
+                expiryDate: it.expiryDate,
+                qty: it.qty,
+                unitCost: it.unitCost,
+                returned: false,
+              };
+              newPurchases.push(newPurchase);
+
+              const movement: StockMovement = {
+                id: `sm-${ts}-${idx}`,
+                productId: updatedProd.id,
+                productName: updatedProd.name,
+                batchNumber,
+                type: 'purchase',
+                qtyChange: it.qty,
+                balanceAfter: nextStock,
+                channel: 'admin',
+                referenceId: invoiceNumber,
+                createdAt: new Date().toISOString(),
+              };
+              newMovements.push(movement);
+
+              writeOps.push(
+                saveDocSafe('batches', batchId, newBatch as unknown as Record<string, unknown>),
+                saveDocSafe('purchases', purchaseId, newPurchase as unknown as Record<string, unknown>),
+                saveDocSafe('stockMovements', movement.id, movement as unknown as Record<string, unknown>)
+              );
+            });
+
+            if (newPurchases.length === 0) {
+              throw new Error('No valid products were processed from this invoice.');
+            }
+
+            updatedProductsMap.forEach((p) => {
+              writeOps.push(saveDocSafe('products', p.id, p as unknown as Record<string, unknown>));
+            });
+            updatedInternalsMap.forEach((pi) => {
+              writeOps.push(saveDocSafe('productInternals', pi.productId, pi as unknown as Record<string, unknown>));
+            });
+
+            const updatedSupplier: Supplier = {
+              ...sup,
+              payableBalance: Number((sup.payableBalance + dueAmount).toFixed(2)),
+            };
+            writeOps.push(saveDocSafe('suppliers', updatedSupplier.id, updatedSupplier as unknown as Record<string, unknown>));
+
+            const journalLines = [
+              { accountCode: '1200', accountName: 'Inventory Asset', debit: totalAmount, credit: 0 },
+              ...(paidAmount > 0 ? [{ accountCode: '1010', accountName: 'Cash on Hand', debit: 0, credit: paidAmount }] : []),
+              ...(dueAmount > 0 ? [{ accountCode: '2010', accountName: 'Accounts Payable (Suppliers)', debit: 0, credit: dueAmount }] : []),
+            ];
+            const je: JournalEntry = {
+              id: `je-pur-inv-${ts}`,
+              entryNumber: `JE-PUR-${String(ts).slice(-5)}`,
+              date: today,
+              description: `Invoice ${invoiceNumber} — ${updatedSupplier.name} (${newPurchases.length} item(s))`,
+              channel: 'general',
+              referenceId: invoiceNumber,
+              lines: journalLines,
+              totalDebit: totalAmount,
+              totalCredit: totalAmount,
+              status: 'posted',
+            };
+
+            await Promise.all([...writeOps, postBalancedJournal(je)]);
+
+            setBatches((prev) => [...newBatches, ...prev]);
+            setPurchases((prev) => [...newPurchases, ...prev]);
+            setStockMovements((prev) => [...newMovements, ...prev]);
+            setSuppliers((prev) => [updatedSupplier, ...prev.filter((s) => s.id !== updatedSupplier.id)]);
+            setProductInternals((prev) => {
+              const ids = new Set(updatedInternalsMap.keys());
+              return [...Array.from(updatedInternalsMap.values()), ...prev.filter((pi) => !ids.has(pi.productId))];
+            });
+            setProducts((prev) => {
+              const next = prev.map((p) => updatedProductsMap.get(p.id) || p);
+              const existingIds = new Set(prev.map((p) => p.id));
+              const newlyAdded = createdProductsList
+                .filter((p) => !existingIds.has(p.id))
+                .map((p) => updatedProductsMap.get(p.id) || p);
+              return [...newlyAdded, ...next];
+            });
+            setJournalEntries((prev) => [je, ...prev]);
+
+            await recordAudit(
+              'RECORD_PURCHASE_INVOICE',
+              'purchases',
+              `Scanned invoice ${invoiceNumber}: ${newPurchases.length} items, ${createdProducts} new products, total=${totalAmount} BDT, due=${dueAmount} BDT`,
+              invoiceNumber
+            );
+
+            return {
+              itemCount: newPurchases.length,
+              createdProducts,
+              createdSupplier,
+              totalAmount,
+              paidAmount,
+              dueAmount,
+              invoiceNumber,
+            };
+          }}
           onReturnPurchase={async (pur) => {
             if (pur.returned || pur.type !== 'invoice') return;
             const today = new Date().toISOString().slice(0, 10);
@@ -1099,7 +1495,8 @@ export default function App() {
           onSaveSettings={async (next) => {
             await saveDocSafe('settings', 'business', next as unknown as Record<string, unknown>);
             setSettings(next);
-            await recordAudit('UPDATE_SETTINGS', 'settings', 'Updated business settings', 'business');
+            writeCachedCatalog({ products, zones, coupons, settings: next });
+            await recordAudit('UPDATE_SETTINGS', 'settings', 'Updated business & layout settings', 'business');
           }}
           onPostJournal={async (entry) => {
             await postBalancedJournal(entry);

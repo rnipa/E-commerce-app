@@ -35,6 +35,100 @@ export interface ReceiptConfig {
   footerNote: string;
   footerNoteBn: string;
   fontSize: 'compact' | 'normal' | 'large';
+  paperWidthMm?: number;
+  printableWidthMm?: number;
+  marginLeftMm?: number;
+  marginRightMm?: number;
+  marginTopMm?: number;
+  marginBottomMm?: number;
+  showQr?: boolean;
+  qrMode?: 'store_url' | 'order_verify' | 'custom';
+  qrCustomValue?: string;
+  qrLabel?: string;
+  qrLabelBn?: string;
+  qrSizeMm?: number;
+  autoPrintOnSale?: boolean;
+  printerNameNote?: string;
+}
+
+export interface TrustStripItem {
+  title: string;
+  titleBn: string;
+  subtitle: string;
+  subtitleBn: string;
+}
+
+export interface CustomLabelPair {
+  bn?: string;
+  en?: string;
+}
+
+export interface PolicyOverride {
+  titleBn?: string;
+  titleEn?: string;
+  bodyBn?: string;
+  bodyEn?: string;
+}
+
+export interface MessageTemplateOverride {
+  labelBn?: string;
+  labelEn?: string;
+  bodyBn?: string;
+  bodyEn?: string;
+  smsBodyBn?: string;
+  smsBodyEn?: string;
+}
+
+export interface StoreLayoutConfig {
+  showHeroSection?: boolean;
+  showTrustStrip?: boolean;
+  showCategoriesStrip?: boolean;
+  showFlashSaleSection?: boolean;
+  showDiscountSection?: boolean;
+  showFeaturedSection?: boolean;
+  showRecentlyViewedSection?: boolean;
+  showFooterPlatforms?: boolean;
+
+  flashSaleTitle?: string;
+  flashSaleTitleBn?: string;
+  flashSaleSubtitle?: string;
+  flashSaleSubtitleBn?: string;
+  flashSaleEndAt?: string;
+  flashSaleLimit?: number;
+  flashSaleProductIds?: string[];
+
+  discountTitle?: string;
+  discountTitleBn?: string;
+  discountSubtitle?: string;
+  discountSubtitleBn?: string;
+  discountMode?: 'auto' | 'manual';
+  discountLimit?: number;
+  discountProductIds?: string[];
+
+  featuredTitle?: string;
+  featuredTitleBn?: string;
+  featuredSubtitle?: string;
+  featuredSubtitleBn?: string;
+  featuredMode?: 'featured_first' | 'manual' | 'newest';
+  featuredLimit?: number;
+  featuredProductIds?: string[];
+
+  categoriesTitle?: string;
+  categoriesTitleBn?: string;
+
+  recentTitle?: string;
+  recentTitleBn?: string;
+  recentSubtitle?: string;
+  recentSubtitleBn?: string;
+
+  navLabels?: {
+    shop?: CustomLabelPair;
+    categories?: CustomLabelPair;
+    offers?: CustomLabelPair;
+    track?: CustomLabelPair;
+    account?: CustomLabelPair;
+    cart?: CustomLabelPair;
+  };
 }
 
 export interface BusinessSettings {
@@ -45,8 +139,12 @@ export interface BusinessSettings {
   logoUrl?: string;
   phone: string;
   email: string;
+  whatsappNumber?: string;
+  facebookUrl?: string;
   address: string;
   addressBn: string;
+  copyrightText?: string;
+  copyrightTextBn?: string;
   currency: 'BDT';
   currencySymbol: string;
   defaultLanguage: Language;
@@ -62,10 +160,18 @@ export interface BusinessSettings {
   storePickupSchedule: string;
   storePickupInstructions: string;
   expiryAlertDays: number[];
+  heroBadge?: string;
+  heroBadgeBn?: string;
   heroTitle: string;
   heroTitleBn: string;
   heroSubtitle: string;
   heroSubtitleBn: string;
+  heroImageUrl?: string;
+  heroCtaLabel?: string;
+  heroCtaLabelBn?: string;
+  heroSearchPlaceholder?: string;
+  heroSearchPlaceholderBn?: string;
+  announcementEnabled?: boolean;
   announcement: string;
   announcementBn: string;
   miniBannerEnabled?: boolean;
@@ -76,7 +182,15 @@ export interface BusinessSettings {
   miniBannerImageUrl?: string;
   miniBannerCta?: string;
   miniBannerCtaBn?: string;
+  miniBannerAction?: 'android' | 'shop' | 'offers' | 'track' | 'custom_url';
+  miniBannerUrl?: string;
+  trustItems?: TrustStripItem[];
+  layoutConfig?: StoreLayoutConfig;
+  adminMenuLabels?: Record<string, CustomLabelPair>;
+  customPolicies?: Record<string, PolicyOverride>;
+  messageTemplates?: Record<string, MessageTemplateOverride>;
   receiptConfig?: ReceiptConfig;
+  supportConfig?: SupportChatConfig;
   latestAppVersion: string;
   updatedAt?: string;
 }
@@ -230,6 +344,10 @@ export interface DeliveryAddress {
   fullAddress: string;
   landmark?: string;
   phone: string;
+  latitude?: number;
+  longitude?: number;
+  mapsUrl?: string;
+  formattedLocation?: string;
 }
 
 export interface Order {
@@ -262,9 +380,13 @@ export interface Order {
   grandTotal: number;
   creditApproved?: boolean;
   rxNote?: string;
+  isGuest?: boolean;
+  authMethod?: 'google' | 'phone' | 'email' | 'guest';
   createdAt: string;
   updatedAt?: string;
 }
+
+export type CustomerRating = 'good' | 'average' | 'bad';
 
 export interface Customer {
   id: string;
@@ -278,10 +400,14 @@ export interface Customer {
   totalPurchases: number;
   smsConsent: boolean;
   whatsappConsent: boolean;
-  interestRatePercent?: number; // মাসিক ইন্টারেস্ট হার (%), ম্যানুয়ালি সেট করা
-  dueOver500Since?: string; // YYYY-MM-DD — ব্যালেন্স ৳৫০০ এর উপরে ওঠার তারিখ
+  rating?: CustomerRating; // ভালো / মাঝারি / খারাপ লেনদেন প্রোফাইল
+  behaviorNote?: string; // গ্রাহকের লেনদেন সম্পর্কে মন্তব্য
+  lastPaymentDate?: string; // YYYY-MM-DD — সর্বশেষ টাকা পরিশোধের তারিখ
+  interestRatePercent?: number; // মাসিক ইন্টারেস্ট হার (%), কাস্টমারভেদে আলাদা
+  dueOver500Since?: string; // YYYY-MM-DD — ব্যালেন্স ৳৫০০+ থাকা ও ৩০ দিনের হিসাব শুরুর তারিখ
   lastInterestAppliedAt?: string; // YYYY-MM-DD — সর্বশেষ ইন্টারেস্ট চার্জ করার তারিখ
   totalInterestCharged?: number; // মোট চার্জকৃত ইন্টারেস্ট (৳)
+  interestWaivedAmount?: number; // মালিক কর্তৃক মোট মুকুবকৃত ইন্টারেস্ট (৳)
 }
 
 export interface CustomerLedgerEntry {
@@ -289,7 +415,7 @@ export interface CustomerLedgerEntry {
   customerId: string;
   customerUid?: string;
   date: string;
-  type: 'opening' | 'sale' | 'payment' | 'return' | 'adjustment' | 'interest';
+  type: 'opening' | 'sale' | 'payment' | 'return' | 'adjustment' | 'interest' | 'waiver';
   reference: string;
   debit: number;
   credit: number;
@@ -465,3 +591,47 @@ export interface CashClosing {
   closedBy?: string;
   closedAt: string;
 }
+
+export type SupportThreadStatus = 'bot' | 'waiting_agent' | 'agent_active' | 'resolved';
+export type SupportSenderType = 'customer' | 'bot' | 'agent';
+
+export interface SupportQuickReply {
+  labelBn: string;
+  textBn: string;
+}
+
+export interface SupportChatConfig {
+  enabled?: boolean;
+  welcomeMessageBn?: string;
+  welcomeMessageEn?: string;
+  officeHoursBn?: string;
+  officeHoursEn?: string;
+  agentAwayNoteBn?: string;
+  agentAwayNoteEn?: string;
+  cannedReplies?: SupportQuickReply[];
+}
+
+export interface SupportThread {
+  id: string;
+  customerUid: string;
+  customerName: string;
+  customerPhone?: string;
+  authMethod?: 'google' | 'phone' | 'email' | 'guest';
+  status: SupportThreadStatus;
+  lastMessage: string;
+  lastSender: SupportSenderType;
+  unreadByAdmin: number;
+  unreadByCustomer: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SupportMessage {
+  id: string;
+  sender: SupportSenderType;
+  senderName: string;
+  text: string;
+  quickAction?: string;
+  createdAt: string;
+}
+

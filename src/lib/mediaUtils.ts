@@ -145,5 +145,14 @@ export function buildWhatsAppUrl(phone: string, message: string): string | null 
 export function buildSmsUrl(phone: string, message: string): string | null {
   const digits = phone.replace(/\D/g, '');
   if (digits.length < 10) return null;
-  return `sms:${digits}?body=${encodeURIComponent(message)}`;
+  const isIos = typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent);
+  const sep = isIos ? '&' : '?';
+  return `sms:${digits}${sep}body=${encodeURIComponent(message)}`;
+}
+
+export function buildInternationalSmsUrl(phone: string, message: string): string | null {
+  const intl = normalizeBdPhoneDigits(phone);
+  if (intl.length < 10) return null;
+  const formatted = intl.startsWith('880') ? `+${intl}` : intl;
+  return `sms:${formatted}?body=${encodeURIComponent(message)}`;
 }

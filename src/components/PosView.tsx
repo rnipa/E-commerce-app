@@ -10,13 +10,11 @@ import {
   Hash,
   Lock,
   Maximize2,
-  MessageCircle,
   MessageSquare,
   Minimize2,
   Minus,
   MoreHorizontal,
   Percent,
-  Phone,
   Plus,
   Printer,
   QrCode,
@@ -26,25 +24,36 @@ import {
   Tag,
   Trash2,
   User,
+  UserPlus,
   Wallet,
   X,
 } from 'lucide-react';
+import { CUSTOMER_RATING_META } from '../lib/creditInterest';
 import { printThermal58mm } from '../lib/exportUtils';
 import { getSellableBatches } from '../lib/firestoreStore';
 import { formatBDT, formatDateDhaka, t } from '../lib/i18n';
-import { buildSmsUrl, buildWhatsAppUrl } from '../lib/mediaUtils';
+import {
+  buildOrderTemplateVars,
+  estimateSmsSegments,
+  renderMessageTemplate,
+  resolveMessageTemplate,
+  type MessageChannelKind,
+} from '../lib/messageTemplates';
 import { INITIAL_CATEGORIES } from '../lib/seedData';
 import type {
   Batch,
   BusinessSettings,
   Customer,
+  CustomerRating,
   HeldSale,
   Language,
   Order,
   Product,
   ProductInternal,
 } from '../lib/types';
-import { ThermalReceipt58 } from './ThermalReceipt58';
+import { ManualMessageActions } from './ManualMessageActions';
+import { PrinterSetupModal } from './PrinterSetupModal';
+import { ThermalReceipt58, getEffectiveReceiptConfig, writeLocalReceiptConfig } from './ThermalReceipt58';
 
 export type PosPaymentType = 'cash' | 'online' | 'qr' | 'card' | 'credit_request';
 type SearchMode = 'all' | 'barcode' | 'code' | 'name';
@@ -60,6 +69,7 @@ type ActiveModal =
   | 'refund'
   | 'void'
   | 'receiptPreview'
+  | 'printerSetup'
   | 'pinSetup';
 
 interface PosViewProps {
@@ -82,6 +92,8 @@ interface PosViewProps {
     body: string;
     hasConsent: boolean;
   }) => Promise<void>;
+  onSaveCustomer?: (customer: Customer, openingDue?: number) => Promise<void>;
+  onSaveSettings?: (next: BusinessSettings) => Promise<void>;
   onCompleteSale: (payload: {
     items: { product: Product; batchId: string; batchNumber: string; qty: number; unitPrice: number }[];
     discount: number;
@@ -115,6 +127,8 @@ export function PosView({
   onBack,
   onOpenSalesHistory,
   onSendReceiptLog,
+  onSaveCustomer,
+  onSaveSettings,
   onCompleteSale,
 }: PosViewProps) {
   const [searchMode, setSearchMode] = useState<SearchMode>('all');
@@ -132,6 +146,15 @@ export function PosView({
 
   const [customerId, setCustomerId] = useState(customers[0]?.id || 'cust-1');
   const [customerQuery, setCustomerQuery] = useState('');
+  const [showAddCustForm, setShowAddCustForm] = useState(false);
+  const [newCustName, setNewCustName] = useState('');
+  const [newCustPhone, setNewCustPhone] = useState('');
+  const [newCustAddress, setNewCustAddress] = useState('');
+  const [newCustCreditLimit, setNewCustCreditLimit] = useState('5000');
+  const [newCustOpeningDue, setNewCustOpeningDue] = useState('0');
+  const [newCustRating, setNewCustRating] = useState<CustomerRating>('good');
+  const [newCustSaving, setNewCustSaving] = useState(false);
+  const [newCustError, setNewCustError] = useState('');
   const [receiptPhoneInput, setReceiptPhoneInput] = useState('');
   const [orderComment, setOrderComment] = useState('');
 
@@ -147,16 +170,28 @@ export function PosView({
   const [lastReceipt, setLastReceipt] = useState<Order | null>(null);
   const [receiptModalOrder, setReceiptModalOrder] = useState<Order | null>(null);
   const [modalPhone, setModalPhone] = useState('');
+  const [receiptChannel, setReceiptChannel] = useState<MessageChannelKind>('sms');
+  const [receiptSmsCustom, setReceiptSmsCustom] = useState<string | null>(null);
+  const [receiptWaCustom, setReceiptWaCustom] = useState<string | null>(null);
   const [receiptLang, setReceiptLang] = useState<Language>(lang);
   const [notice, setNotice] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const [receiptCfgRevision, setReceiptCfgRevision] = useState(0);
+  const effectiveReceiptConfig = useMemo(
+    () => getEffectiveReceiptConfig(settings),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [settings, receiptCfgRevision]
+  );
+
   const [autoPrint, setAutoPrint] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('rp_pos_autoprint') !== 'false';
+      const stored = localStorage.getItem('rp_pos_autoprint');
+      if (stored !== null) return stored !== 'false';
     } catch {
-      return true;
+      // ignore
     }
+    return getEffectiveReceiptConfig(settings).autoPrintOnSale !== false;
   });
 
   const [allowZeroStock, setAllowZeroStock] = useState<boolean>(() => {
@@ -183,6 +218,7 @@ export function PosView({
   const modalSearchRef = useRef<HTMLInputElement>(null);
   const searchBoxRef = useRef<HTMLDivElement>(null);
   const moreRef = useRef<HTMLDivElement>(null);
+  const pendingAutoPrintOrderIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     try {
@@ -191,6 +227,17 @@ export function PosView({
       // ignore
     }
   }, [autoPrint]);
+
+  // Print strictly AFTER React has committed the newly completed order & inline SVG QR code
+  useEffect(() => {
+    if (!lastReceipt) return;
+    if (pendingAutoPrintOrderIdRef.current !== lastReceipt.id) return;
+    pendingAutoPrintOrderIdRef.current = null;
+    const timer = window.setTimeout(() => {
+      printThermal58mm(effectiveReceiptConfig);
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [lastReceipt, effectiveReceiptConfig]);
 
   useEffect(() => {
     try {
@@ -586,14 +633,14 @@ export function PosView({
         changeAmount: paymentType === 'cash' ? changeDue : 0,
       });
       if (order) {
+        if (autoPrint) {
+          pendingAutoPrintOrderIdRef.current = order.id;
+        }
         setLastReceipt(order);
         setModalPhone(effectivePhone || (order.customerPhone !== '01700000000' ? order.customerPhone : ''));
         setReceiptModalOrder(order);
         resetActiveOrder();
         setNotice(`${order.orderNumber} ✓`);
-        if (autoPrint) {
-          window.setTimeout(() => printThermal58mm(), 220);
-        }
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : 'POS sale failed.');
@@ -919,6 +966,22 @@ export function PosView({
                 </div>
               )}
             </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveModal('printerSetup')}
+              title={t(lang, '৫৮মিমি প্রিন্টার ও অ্যাপ সেটআপ', '58mm Printer & App Setup')}
+              className={`h-8 px-2.5 inline-flex items-center gap-1.5 rounded text-xs font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+                autoPrint
+                  ? 'bg-[#EEF7F3] text-[#064030] border-[#B7D7C8] hover:bg-[#DCF2E9]'
+                  : 'bg-white text-[#4C635A] border-[#C9D6D0] hover:bg-[#F2F8F5]'
+              }`}
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">
+                {autoPrint ? t(lang, 'অটো প্রিন্ট ON', 'Auto Print') : t(lang, 'প্রিন্টার', 'Printer')}
+              </span>
+            </button>
 
             {!isAdmin && (
               <button
@@ -1518,7 +1581,12 @@ export function PosView({
                     <button
                       type="button"
                       onClick={() => {
-                        setAutoPrint((v) => !v);
+                        setAutoPrint((v) => {
+                          const nextVal = !v;
+                          writeLocalReceiptConfig({ ...effectiveReceiptConfig, autoPrintOnSale: nextVal });
+                          setReceiptCfgRevision((r) => r + 1);
+                          return nextVal;
+                        });
                         setMoreOpen(false);
                       }}
                       className="w-full px-3 py-2 flex items-center justify-between hover:bg-[#F4F7F5]"
@@ -1530,6 +1598,18 @@ export function PosView({
                       <span className={autoPrint ? 'text-[#0B6E52] font-bold' : 'text-[#6E857C]'}>
                         {autoPrint ? 'ON' : 'OFF'}
                       </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreOpen(false);
+                        setActiveModal('printerSetup');
+                      }}
+                      className="w-full px-3 py-2 flex items-center gap-2 hover:bg-[#F4F7F5] font-semibold text-[#064030]"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      {t(lang, 'প্রিন্টার, QR ও অ্যাপ সেটআপ', 'Printer, QR & App Setup')}
                     </button>
 
                     <button
@@ -1960,57 +2040,301 @@ export function PosView({
         </div>
       )}
 
-      {/* Customer Picker Modal */}
+      {/* Customer Picker & Quick Add New Customer Modal */}
       {activeModal === 'customer' && (
         <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 no-print">
-          <div className="bg-white rounded-xl border border-[#C9D6D0] w-full max-w-md max-h-[80vh] flex flex-col overflow-hidden shadow-2xl">
+          <div className="bg-white rounded-xl border border-[#C9D6D0] w-full max-w-md max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-4 py-3 border-b border-[#D8E3DE] flex items-center justify-between gap-2">
               <h3 className="text-base font-bold text-[#0F1F1A]">
-                {t(lang, 'কাস্টমার নির্বাচন করুন', 'Select customer')}
+                {showAddCustForm
+                  ? t(lang, 'নতুন গ্রাহক যুক্ত করুন', 'Add New Customer')
+                  : t(lang, 'কাস্টমার নির্বাচন করুন', 'Select customer')}
               </h3>
-              <button type="button" onClick={() => setActiveModal(null)}>
-                <X className="w-4 h-4 text-[#6E857C]" />
-              </button>
-            </div>
-            <div className="p-3 border-b border-[#EDF2F0]">
-              <input
-                autoFocus
-                value={customerQuery}
-                onChange={(e) => setCustomerQuery(e.target.value)}
-                placeholder={t(lang, 'নাম বা ফোন নম্বর লিখুন...', 'Search name or phone...')}
-                className="w-full h-9 px-3 text-sm border border-[#C6D5CE] rounded focus:outline-none focus:ring-2 focus:ring-[#0B6E52]"
-              />
-            </div>
-            <div className="flex-1 overflow-y-auto divide-y divide-[#EDF2F0]">
-              {filteredCustomers.map((c) => {
-                const active = c.id === customerId;
-                return (
+              <div className="flex items-center gap-1.5">
+                {onSaveCustomer && (
                   <button
-                    key={c.id}
                     type="button"
                     onClick={() => {
-                      setCustomerId(c.id);
-                      setReceiptPhoneInput(c.phone && c.phone !== '01700000000' ? c.phone : '');
-                      setCustomerQuery('');
-                      setActiveModal(null);
+                      setNewCustError('');
+                      if (!showAddCustForm) {
+                        const q = customerQuery.trim();
+                        if (/^[0-9+\-\s]{5,}$/.test(q)) {
+                          setNewCustPhone(q.replace(/\s/g, ''));
+                        } else if (q) {
+                          setNewCustName(q);
+                        }
+                      }
+                      setShowAddCustForm((v) => !v);
                     }}
-                    className={`w-full px-4 py-2.5 flex items-center justify-between text-left text-xs transition-colors ${
-                      active ? 'bg-[#E8F4EF]' : 'hover:bg-[#F7FBF9]'
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold rounded-lg border transition-colors ${
+                      showAddCustForm
+                        ? 'bg-[#F4F7F5] text-[#273D35] border-[#C9D6D0]'
+                        : 'bg-[#0B6E52] text-white border-[#0B6E52] hover:bg-[#095942]'
                     }`}
                   >
-                    <div>
-                      <p className="font-semibold text-[#0F1F1A] text-sm">{c.name}</p>
-                      <p className="text-[#6E857C] tabular-nums">{c.phone}</p>
-                    </div>
-                    {c.dueBalance > 0 && (
-                      <span className="font-bold text-[#9A5B00] tabular-nums">
-                        {t(lang, 'বাকি', 'Due')}: {formatBDT(c.dueBalance)}
-                      </span>
+                    {showAddCustForm ? (
+                      t(lang, 'তালিকা দেখুন', 'Back to list')
+                    ) : (
+                      <>
+                        <UserPlus className="w-3.5 h-3.5" />
+                        {t(lang, 'নতুন গ্রাহক', 'New')}
+                      </>
                     )}
                   </button>
-                );
-              })}
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddCustForm(false);
+                    setNewCustError('');
+                    setActiveModal(null);
+                  }}
+                >
+                  <X className="w-4 h-4 text-[#6E857C]" />
+                </button>
+              </div>
             </div>
+
+            {showAddCustForm ? (
+              <form
+                className="p-4 space-y-3 overflow-y-auto"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!onSaveCustomer) return;
+                  const cleanName = newCustName.trim();
+                  const cleanPhone = newCustPhone.trim();
+                  if (!cleanName || cleanPhone.replace(/\D/g, '').length < 6) {
+                    setNewCustError(
+                      t(
+                        lang,
+                        'গ্রাহকের নাম এবং সঠিক মোবাইল নম্বর দিন।',
+                        'Please enter customer name and valid mobile number.'
+                      )
+                    );
+                    return;
+                  }
+                  setNewCustSaving(true);
+                  setNewCustError('');
+                  try {
+                    const openingDue = Math.max(0, Number(newCustOpeningDue) || 0);
+                    const creditLimit = Math.max(0, Number(newCustCreditLimit) || 5000);
+                    const created: Customer = {
+                      id: `cust-${Date.now()}`,
+                      name: cleanName,
+                      phone: cleanPhone,
+                      address: newCustAddress.trim(),
+                      creditLimit,
+                      dueBalance: openingDue,
+                      totalPurchases: 0,
+                      rating: newCustRating,
+                      interestRatePercent: CUSTOMER_RATING_META[newCustRating].suggestedInterest,
+                      totalInterestCharged: 0,
+                      smsConsent: true,
+                      whatsappConsent: true,
+                    };
+                    await onSaveCustomer(created, openingDue);
+                    setCustomerId(created.id);
+                    setReceiptPhoneInput(created.phone);
+                    setNewCustName('');
+                    setNewCustPhone('');
+                    setNewCustAddress('');
+                    setNewCustCreditLimit('5000');
+                    setNewCustOpeningDue('0');
+                    setNewCustRating('good');
+                    setCustomerQuery('');
+                    setShowAddCustForm(false);
+                    setActiveModal(null);
+                    setNotice(
+                      t(
+                        lang,
+                        `${created.name} যুক্ত এবং বিলে সিলেক্ট করা হয়েছে।`,
+                        `${created.name} added and selected for this bill.`
+                      )
+                    );
+                  } catch (err) {
+                    setNewCustError(
+                      err instanceof Error
+                        ? err.message
+                        : t(lang, 'গ্রাহক সেভ করতে সমস্যা হয়েছে।', 'Could not save customer.')
+                    );
+                  } finally {
+                    setNewCustSaving(false);
+                  }
+                }}
+              >
+                {newCustError && (
+                  <p className="text-xs text-[#B91C1C] bg-[#FEF2F2] border border-[#FECACA] px-3 py-2 rounded-lg">
+                    {newCustError}
+                  </p>
+                )}
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#4C635A] mb-1">
+                    {t(lang, 'গ্রাহকের নাম *', 'Customer Name *')}
+                  </label>
+                  <input
+                    autoFocus
+                    value={newCustName}
+                    onChange={(e) => setNewCustName(e.target.value)}
+                    placeholder={t(lang, 'যেমন: মো. করিম', 'e.g. Md. Karim')}
+                    className="w-full h-9 px-3 text-sm border border-[#C6D5CE] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B6E52]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#4C635A] mb-1">
+                    {t(lang, 'মোবাইল নম্বর *', 'Mobile Number *')}
+                  </label>
+                  <input
+                    value={newCustPhone}
+                    onChange={(e) => setNewCustPhone(e.target.value)}
+                    placeholder="01XXXXXXXXX"
+                    className="w-full h-9 px-3 text-sm border border-[#C6D5CE] rounded-lg font-mono focus:outline-none focus:ring-2 focus:ring-[#0B6E52]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#4C635A] mb-1">
+                    {t(lang, 'ঠিকানা (ঐচ্ছিক)', 'Address (Optional)')}
+                  </label>
+                  <input
+                    value={newCustAddress}
+                    onChange={(e) => setNewCustAddress(e.target.value)}
+                    placeholder={t(lang, 'এলাকা / গ্রাম / রোড', 'Area / Village / Road')}
+                    className="w-full h-9 px-3 text-sm border border-[#C6D5CE] rounded-lg focus:outline-none focus:ring-2 focus:ring-[#0B6E52]"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#4C635A] mb-1">
+                      {t(lang, 'বাকির সীমা (৳)', 'Credit Limit (৳)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={newCustCreditLimit}
+                      onChange={(e) => setNewCustCreditLimit(e.target.value)}
+                      className="w-full h-9 px-3 text-sm border border-[#C6D5CE] rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0B6E52]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#4C635A] mb-1">
+                      {t(lang, 'পূর্বের বাকি (৳)', 'Opening Due (৳)')}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={newCustOpeningDue}
+                      onChange={(e) => setNewCustOpeningDue(e.target.value)}
+                      className="w-full h-9 px-3 text-sm border border-[#C6D5CE] rounded-lg tabular-nums focus:outline-none focus:ring-2 focus:ring-[#0B6E52]"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <span className="block text-[11px] font-semibold text-[#4C635A]">
+                    {t(lang, 'লেনদেন প্রোফাইল (ইন্টারেস্ট হার)', 'Behavior Rating (Suggested Interest)')}
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(['good', 'average', 'bad'] as CustomerRating[]).map((r) => {
+                      const meta = CUSTOMER_RATING_META[r];
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => setNewCustRating(r)}
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border ${
+                            newCustRating === r ? meta.activeClass : meta.badgeClass
+                          }`}
+                        >
+                          {t(lang, meta.labelBn, meta.labelEn)} ({meta.suggestedInterest}%)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={newCustSaving}
+                  className="w-full h-10 inline-flex items-center justify-center gap-1.5 text-xs font-bold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942] disabled:opacity-50"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  {newCustSaving
+                    ? t(lang, 'সংরক্ষণ হচ্ছে...', 'Saving...')
+                    : t(lang, 'সেভ করে বিলে সিলেক্ট করুন', 'Save & Select Customer')}
+                </button>
+              </form>
+            ) : (
+              <>
+                <div className="p-3 border-b border-[#EDF2F0]">
+                  <input
+                    autoFocus
+                    value={customerQuery}
+                    onChange={(e) => setCustomerQuery(e.target.value)}
+                    placeholder={t(lang, 'নাম বা ফোন নম্বর লিখুন...', 'Search name or phone...')}
+                    className="w-full h-9 px-3 text-sm border border-[#C6D5CE] rounded focus:outline-none focus:ring-2 focus:ring-[#0B6E52]"
+                  />
+                </div>
+                <div className="flex-1 overflow-y-auto divide-y divide-[#EDF2F0]">
+                  {filteredCustomers.map((c) => {
+                    const active = c.id === customerId;
+                    const rMeta = CUSTOMER_RATING_META[c.rating || 'good'];
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setCustomerId(c.id);
+                          setReceiptPhoneInput(c.phone && c.phone !== '01700000000' ? c.phone : '');
+                          setCustomerQuery('');
+                          setActiveModal(null);
+                        }}
+                        className={`w-full px-4 py-2.5 flex items-center justify-between text-left text-xs transition-colors ${
+                          active ? 'bg-[#E8F4EF]' : 'hover:bg-[#F7FBF9]'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center gap-1.5">
+                            <p className="font-semibold text-[#0F1F1A] text-sm">{c.name}</p>
+                            <span className={`px-1.5 py-0.5 text-[10px] font-bold rounded border ${rMeta.badgeClass}`}>
+                              {t(lang, rMeta.labelBn, rMeta.labelEn)}
+                            </span>
+                          </div>
+                          <p className="text-[#6E857C] tabular-nums">{c.phone}</p>
+                        </div>
+                        {c.dueBalance > 0 && (
+                          <span className="font-bold text-[#9A5B00] tabular-nums">
+                            {t(lang, 'বাকি', 'Due')}: {formatBDT(c.dueBalance)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                  {filteredCustomers.length === 0 && (
+                    <div className="p-6 text-center space-y-2.5">
+                      <p className="text-xs text-[#6E857C]">
+                        {t(lang, 'এই নামে বা নম্বরে কোনো গ্রাহক পাওয়া যায়নি।', 'No matching customer found.')}
+                      </p>
+                      {onSaveCustomer && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const q = customerQuery.trim();
+                            if (/^[0-9+\-\s]{5,}$/.test(q)) {
+                              setNewCustPhone(q.replace(/\s/g, ''));
+                            } else {
+                              setNewCustName(q);
+                            }
+                            setNewCustError('');
+                            setShowAddCustForm(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942]"
+                        >
+                          <UserPlus className="w-4 h-4" />
+                          {t(lang, 'নতুন গ্রাহক হিসেবে যোগ করুন', 'Add as New Customer')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
@@ -2239,17 +2563,47 @@ export function PosView({
               </div>
             </div>
             <div className="bg-[#F4F7F5] rounded-lg py-2 overflow-y-auto max-h-[60vh]">
-              <ThermalReceipt58 settings={settings} order={previewOrder} lang={receiptLang} />
+              <ThermalReceipt58
+                settings={settings}
+                order={previewOrder}
+                lang={receiptLang}
+                config={effectiveReceiptConfig}
+              />
             </div>
-            <button
-              type="button"
-              onClick={printThermal58mm}
-              className="w-full py-2 text-xs font-semibold text-white bg-[#0B6E52] rounded"
-            >
-              Print 58mm
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => printThermal58mm(effectiveReceiptConfig)}
+                className="flex-1 py-2 text-xs font-semibold text-white bg-[#0B6E52] rounded"
+              >
+                {t(lang, '১-ক্লিক প্রিন্ট', 'Print 58mm')}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModal('printerSetup')}
+                className="px-3 py-2 text-xs font-semibold border border-[#C9D6D0] rounded hover:bg-[#F4F7F5]"
+              >
+                {t(lang, 'সেটিংস', 'Setup')}
+              </button>
+            </div>
           </div>
         </div>
+      )}
+
+      {/* Unified Dedicated 58mm Printer, QR & Computer App Install Modal */}
+      {activeModal === 'printerSetup' && (
+        <PrinterSetupModal
+          lang={lang}
+          settings={settings}
+          previewOrder={previewOrder}
+          onClose={() => setActiveModal(null)}
+          onSaveSettings={onSaveSettings}
+          onApplied={(nextCfg, msg) => {
+            setReceiptCfgRevision((r) => r + 1);
+            setAutoPrint(nextCfg.autoPrintOnSale !== false);
+            if (msg) setNotice(msg);
+          }}
+        />
       )}
 
       {/* Change PIN Modal */}
@@ -2296,48 +2650,60 @@ export function PosView({
       {/* Post-Sale Digital Receipt Share & Print Modal */}
       {receiptModalOrder &&
         (() => {
-          const shopName =
-            receiptLang === 'bn'
-              ? settings.businessNameBn || settings.businessName
-              : settings.businessName;
-          const linesText = receiptModalOrder.items
-            .map(
-              (it) =>
-                `${receiptLang === 'bn' ? it.bnName || it.name : it.name} x${it.qty} = ${formatBDT(
-                  it.lineTotal
-                )}`
-            )
-            .join('\n');
-          const receiptMessage =
-            receiptLang === 'bn'
-              ? `${shopName}\nরসিদ নং: ${receiptModalOrder.orderNumber}\nতারিখ: ${formatDateDhaka(
-                  receiptModalOrder.createdAt
-                )}\n----------\n${linesText}\n----------\nমোট: ${formatBDT(
-                  receiptModalOrder.grandTotal
-                )}\nপেমেন্ট: ${formatPaymentLabel(receiptModalOrder.paymentMethod)}\nধন্যবাদ!`
-              : `${shopName}\nReceipt: ${receiptModalOrder.orderNumber}\nDate: ${formatDateDhaka(
-                  receiptModalOrder.createdAt
-                )}\n----------\n${linesText}\n----------\nTotal: ${formatBDT(
-                  receiptModalOrder.grandTotal
-                )}\nPayment: ${formatPaymentLabel(receiptModalOrder.paymentMethod)}\nThank you!`;
-          const waUrl = buildWhatsAppUrl(modalPhone, receiptMessage);
-          const smsUrl = buildSmsUrl(modalPhone, receiptMessage);
+          const orderVars = buildOrderTemplateVars(settings, receiptModalOrder, receiptLang);
+          const defaultSms = renderMessageTemplate(
+            resolveMessageTemplate(settings, 'pos_receipt', receiptLang, 'sms'),
+            orderVars
+          );
+          const defaultWa = renderMessageTemplate(
+            resolveMessageTemplate(settings, 'pos_receipt', receiptLang, 'whatsapp'),
+            orderVars
+          );
+          const smsMsg = receiptSmsCustom !== null ? receiptSmsCustom : defaultSms;
+          const waMsg = receiptWaCustom !== null ? receiptWaCustom : defaultWa;
+          const activeMsg = receiptChannel === 'sms' ? smsMsg : waMsg;
+          const smsStats = estimateSmsSegments(smsMsg);
 
           return (
             <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 no-print">
-              <div className="bg-white rounded-xl border border-[#D8E3DE] max-w-sm w-full p-5 space-y-3 shadow-2xl">
+              <div className="bg-white rounded-xl border border-[#D8E3DE] max-w-md w-full p-5 space-y-3 shadow-2xl max-h-[92vh] overflow-y-auto">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="w-5 h-5 text-[#0B6E52]" />
-                    <h3 className="font-bold text-base text-[#0F1F1A]">
-                      {receiptModalOrder.orderNumber}
-                    </h3>
+                    <div>
+                      <h3 className="font-bold text-base text-[#0F1F1A] leading-tight">
+                        {receiptModalOrder.orderNumber}
+                      </h3>
+                      <p className="text-[11px] text-[#5B7269]">
+                        {t(lang, 'রশিদ প্রিন্ট বা SMS / WhatsApp পাঠান', 'Print receipt or send via SMS / WhatsApp')}
+                      </p>
+                    </div>
                   </div>
-                  <button type="button" onClick={() => setReceiptModalOrder(null)}>
-                    <X className="w-4 h-4 text-[#6E857C]" />
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReceiptLang((l) => (l === 'bn' ? 'en' : 'bn'));
+                        setReceiptSmsCustom(null);
+                        setReceiptWaCustom(null);
+                      }}
+                      className="text-[11px] px-2 py-1 bg-[#F4F7F5] border border-[#D8E3DE] rounded font-semibold hover:bg-[#E7F0EC]"
+                    >
+                      {receiptLang === 'bn' ? 'EN' : 'বাংলা'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReceiptModalOrder(null);
+                        setReceiptSmsCustom(null);
+                        setReceiptWaCustom(null);
+                      }}
+                    >
+                      <X className="w-4 h-4 text-[#6E857C]" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex justify-between items-center text-sm bg-[#F4F7F5] rounded px-3 py-2 tabular-nums">
+                <div className="flex justify-between items-center text-sm bg-[#F4F7F5] rounded-lg px-3 py-2 tabular-nums">
                   <span className="font-semibold">
                     {formatPaymentLabel(receiptModalOrder.paymentMethod)}
                   </span>
@@ -2348,80 +2714,109 @@ export function PosView({
                 <input
                   value={modalPhone}
                   onChange={(e) => setModalPhone(e.target.value)}
-                  placeholder="01XXXXXXXXX (WhatsApp / SMS)"
-                  className="w-full px-3 py-2 text-sm border border-[#D8E3DE] rounded"
+                  placeholder="01XXXXXXXXX (WhatsApp / Google Messages)"
+                  className="w-full px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg font-mono"
                 />
-                <div className="grid grid-cols-2 gap-2">
-                  {waUrl ? (
-                    <a
-                      href={waUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => {
-                        onSendReceiptLog?.({
-                          channel: 'whatsapp',
-                          recipientPhone: modalPhone.trim(),
-                          recipientName: receiptModalOrder.customerName,
-                          template: 'pos_receipt',
-                          body: receiptMessage,
-                          hasConsent: true,
-                        }).catch(() => null);
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold text-white bg-[#15803D] rounded"
-                    >
-                      <MessageCircle className="w-4 h-4" /> WhatsApp
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled
-                      className="py-2 text-xs bg-[#EEF2F0] text-[#6E857C] rounded"
-                    >
-                      WhatsApp
-                    </button>
-                  )}
-                  {smsUrl ? (
-                    <a
-                      href={smsUrl}
-                      onClick={() => {
-                        onSendReceiptLog?.({
-                          channel: 'sms',
-                          recipientPhone: modalPhone.trim(),
-                          recipientName: receiptModalOrder.customerName,
-                          template: 'pos_receipt',
-                          body: receiptMessage,
-                          hasConsent: true,
-                        }).catch(() => null);
-                      }}
-                      className="inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold text-[#0B6E52] bg-[#EEF7F3] border border-[#C6E3D7] rounded"
-                    >
-                      <Phone className="w-4 h-4" /> SMS
-                    </a>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled
-                      className="py-2 text-xs bg-[#EEF2F0] text-[#6E857C] rounded"
-                    >
-                      SMS
-                    </button>
-                  )}
-                </div>
-                <div className="flex gap-2">
+                <div className="grid grid-cols-2 gap-1.5">
                   <button
                     type="button"
-                    onClick={printThermal58mm}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-bold text-white bg-[#0B6E52] rounded"
+                    onClick={() => setReceiptChannel('sms')}
+                    className={`py-1.5 px-2.5 text-[11px] font-bold rounded-lg border transition-colors ${
+                      receiptChannel === 'sms'
+                        ? 'bg-[#EEF7F3] text-[#0B6E52] border-[#0B6E52]'
+                        : 'bg-white text-[#4C635A] border-[#D8E3DE]'
+                    }`}
                   >
-                    <Printer className="w-4 h-4" /> Print 58mm
+                    {t(lang, `SMS ছোট (${smsStats.segments} SMS)`, `SMS Short (${smsStats.segments})`)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReceiptChannel('whatsapp')}
+                    className={`py-1.5 px-2.5 text-[11px] font-bold rounded-lg border transition-colors ${
+                      receiptChannel === 'whatsapp'
+                        ? 'bg-[#DCFCE7] text-[#166534] border-[#15803D]'
+                        : 'bg-white text-[#4C635A] border-[#D8E3DE]'
+                    }`}
+                  >
+                    {t(lang, 'WhatsApp বিস্তারিত', 'WhatsApp Full')}
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-[#5B7269]">
+                    <span className="font-semibold">
+                      {receiptChannel === 'sms'
+                        ? t(lang, `সংক্ষিপ্ত SMS (${smsStats.chars} অক্ষর)`, `Short SMS (${smsStats.chars} chars)`)
+                        : t(lang, 'WhatsApp বিস্তারিত রশিদ', 'Full WhatsApp receipt')}
+                    </span>
+                    {(receiptSmsCustom !== null || receiptWaCustom !== null) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReceiptSmsCustom(null);
+                          setReceiptWaCustom(null);
+                        }}
+                        className="inline-flex items-center gap-1 text-[#0B6E52] font-semibold hover:underline"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        {t(lang, 'রিসেট', 'Reset')}
+                      </button>
+                    )}
+                  </div>
+                  <textarea
+                    rows={receiptChannel === 'sms' ? 3 : 7}
+                    value={activeMsg}
+                    onChange={(e) => {
+                      if (receiptChannel === 'sms') setReceiptSmsCustom(e.target.value);
+                      else setReceiptWaCustom(e.target.value);
+                    }}
+                    className="w-full px-3 py-2 text-xs border border-[#D8E3DE] rounded-lg leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0B6E52]/25 focus:border-[#0B6E52]"
+                  />
+                </div>
+                <ManualMessageActions
+                  lang={lang}
+                  phone={modalPhone}
+                  message={activeMsg}
+                  smsMessage={smsMsg}
+                  whatsappMessage={waMsg}
+                  compact
+                  onAction={(channel, method, sentBody) => {
+                    if (method === 'copy') return;
+                    onSendReceiptLog?.({
+                      channel,
+                      recipientPhone: modalPhone.trim(),
+                      recipientName: receiptModalOrder.customerName,
+                      template: 'pos_receipt',
+                      body: sentBody,
+                      hasConsent: true,
+                    }).catch(() => null);
+                    if (method === 'google_messages_web') {
+                      setNotice(
+                        t(
+                          lang,
+                          'সংক্ষিপ্ত SMS কপি হয়েছে! Google Messages Web-এ পেস্ট করে Send করুন।',
+                          'Short SMS copied! Paste in Google Messages Web and click Send.'
+                        )
+                      );
+                    }
+                  }}
+                />
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => printThermal58mm(effectiveReceiptConfig)}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 text-xs font-bold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942]"
+                  >
+                    <Printer className="w-4 h-4" /> {t(lang, 'প্রিন্ট 58mm', 'Print 58mm')}
                   </button>
                   <button
                     type="button"
                     onClick={() => {
                       setReceiptModalOrder(null);
+                      setReceiptSmsCustom(null);
+                      setReceiptWaCustom(null);
                       searchInputRef.current?.focus();
                     }}
-                    className="px-4 py-2 text-xs font-semibold border border-[#D8E3DE] rounded"
+                    className="px-4 py-2.5 text-xs font-semibold border border-[#D8E3DE] rounded-lg hover:bg-[#F4F7F5]"
                   >
                     {t(lang, 'পরবর্তী বিল', 'Next Bill')}
                   </button>
@@ -2477,7 +2872,12 @@ export function PosView({
 
       {/* Print-only exact 58mm target */}
       <div className="hidden thermal-receipt-58">
-        <ThermalReceipt58 settings={settings} order={previewOrder} lang={receiptLang} />
+        <ThermalReceipt58
+          settings={settings}
+          order={previewOrder}
+          lang={receiptLang}
+          config={effectiveReceiptConfig}
+        />
       </div>
     </div>
   );

@@ -5,8 +5,6 @@ import {
   Download,
   FileDown,
   Mail,
-  MessageCircle,
-  Phone,
   Printer,
   Receipt,
   RefreshCw,
@@ -19,9 +17,16 @@ import {
 import { exportCsv, printThermal58mm } from '../lib/exportUtils';
 import { addDaysIso, todayDhakaIso } from '../lib/creditInterest';
 import { formatBDT, formatDateDhaka, t } from '../lib/i18n';
-import { buildSmsUrl, buildWhatsAppUrl } from '../lib/mediaUtils';
+import {
+  buildOrderTemplateVars,
+  estimateSmsSegments,
+  renderMessageTemplate,
+  resolveMessageTemplate,
+  type MessageChannelKind,
+} from '../lib/messageTemplates';
 import type { BusinessSettings, Customer, Language, Order, Product, ProductInternal } from '../lib/types';
-import { ThermalReceipt58 } from './ThermalReceipt58';
+import { ManualMessageActions } from './ManualMessageActions';
+import { ThermalReceipt58, getEffectiveReceiptConfig } from './ThermalReceipt58';
 
 interface DailySalesTabProps {
   lang: Language;
@@ -110,6 +115,11 @@ export function DailySalesTab({
   const [invoicePrintOrder, setInvoicePrintOrder] = useState<Order | null>(null);
   const [customerModalOrder, setCustomerModalOrder] = useState<Order | null>(null);
   const [sendModalOrder, setSendModalOrder] = useState<Order | null>(null);
+  const [sendModalChannel, setSendModalChannel] = useState<MessageChannelKind>('sms');
+  const [sendModalLang, setSendModalLang] = useState<Language>(lang);
+  const [sendModalSmsCustom, setSendModalSmsCustom] = useState<string | null>(null);
+  const [sendModalWaCustom, setSendModalWaCustom] = useState<string | null>(null);
+  const [sendModalPhone, setSendModalPhone] = useState('');
   const [confirmRefundOpen, setConfirmRefundOpen] = useState(false);
   const [refundReason, setRefundReason] = useState('');
   const [refundBusy, setRefundBusy] = useState(false);
@@ -785,74 +795,154 @@ export function DailySalesTab({
         </div>
       )}
 
-      {/* Send Receipt Modal (WhatsApp / SMS / Email) */}
+      {/* Send Receipt Modal (WhatsApp / Google Messages / SMS / Email) */}
       {sendModalOrder && (() => {
-        const msgText = buildOrderShareText(sendModalOrder);
-        const waHref = buildWhatsAppUrl(sendModalOrder.customerPhone, msgText);
-        const smsHref = buildSmsUrl(sendModalOrder.customerPhone, msgText);
+        const orderVars = buildOrderTemplateVars(settings, sendModalOrder, sendModalLang);
+        const defaultSms = renderMessageTemplate(
+          resolveMessageTemplate(settings, 'pos_receipt', sendModalLang, 'sms'),
+          orderVars
+        );
+        const defaultWa = renderMessageTemplate(
+          resolveMessageTemplate(settings, 'pos_receipt', sendModalLang, 'whatsapp'),
+          orderVars
+        );
+        const smsText = sendModalSmsCustom !== null ? sendModalSmsCustom : defaultSms;
+        const waText = sendModalWaCustom !== null ? sendModalWaCustom : defaultWa;
+        const activeText = sendModalChannel === 'sms' ? smsText : waText;
+        const smsStats = estimateSmsSegments(smsText);
+        const activePhone = sendModalPhone || sendModalOrder.customerPhone || '';
         const mailHref = sendModalOrder.customerEmail
-          ? `mailto:${encodeURIComponent(sendModalOrder.customerEmail)}?subject=${encodeURIComponent(`${shopName} - ${sendModalOrder.orderNumber}`)}&body=${encodeURIComponent(msgText)}`
+          ? `mailto:${encodeURIComponent(sendModalOrder.customerEmail)}?subject=${encodeURIComponent(`${shopName} - ${sendModalOrder.orderNumber}`)}&body=${encodeURIComponent(waText)}`
           : null;
         return (
           <div className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4">
-            <div className="bg-white border border-[#D8E3DE] rounded-2xl max-w-sm w-full p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="font-bold text-sm text-[#0F1F1A]">{t(lang, 'রশিদ পাঠান', 'Send Receipt')} — {sendModalOrder.orderNumber}</h3>
-                <button type="button" onClick={() => setSendModalOrder(null)} className="p-1 rounded hover:bg-[#F4F7F5]">
-                  <X className="w-4 h-4" />
+            <div className="bg-white border border-[#D8E3DE] rounded-2xl max-w-md w-full p-5 space-y-3 max-h-[92vh] overflow-y-auto">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-bold text-sm text-[#0F1F1A]">
+                  {t(lang, 'রশিদ পাঠান', 'Send Receipt')} — {sendModalOrder.orderNumber}
+                </h3>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSendModalLang((l) => (l === 'bn' ? 'en' : 'bn'));
+                      setSendModalSmsCustom(null);
+                      setSendModalWaCustom(null);
+                    }}
+                    className="px-2 py-0.5 text-[11px] font-semibold bg-[#F4F7F5] border border-[#D8E3DE] rounded"
+                  >
+                    {sendModalLang === 'bn' ? 'EN' : 'বাংলা'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSendModalOrder(null);
+                      setSendModalSmsCustom(null);
+                      setSendModalWaCustom(null);
+                      setSendModalPhone('');
+                    }}
+                    className="p-1 rounded hover:bg-[#F4F7F5]"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <input
+                value={activePhone}
+                onChange={(e) => setSendModalPhone(e.target.value)}
+                placeholder="01XXXXXXXXX"
+                className="w-full px-3 py-2 text-sm border border-[#D8E3DE] rounded-lg font-mono"
+              />
+              <div className="grid grid-cols-2 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setSendModalChannel('sms')}
+                  className={`py-1.5 px-2.5 text-[11px] font-bold rounded-lg border ${
+                    sendModalChannel === 'sms'
+                      ? 'bg-[#EEF7F3] text-[#0B6E52] border-[#0B6E52]'
+                      : 'bg-white text-[#4C635A] border-[#D8E3DE]'
+                  }`}
+                >
+                  {t(lang, `SMS ছোট (${smsStats.segments} SMS)`, `SMS Short (${smsStats.segments})`)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSendModalChannel('whatsapp')}
+                  className={`py-1.5 px-2.5 text-[11px] font-bold rounded-lg border ${
+                    sendModalChannel === 'whatsapp'
+                      ? 'bg-[#DCFCE7] text-[#166534] border-[#15803D]'
+                      : 'bg-white text-[#4C635A] border-[#D8E3DE]'
+                  }`}
+                >
+                  {t(lang, 'WhatsApp বিস্তারিত', 'WhatsApp Full')}
                 </button>
               </div>
-              <pre className="text-[11px] bg-[#F4F7F5] border border-[#D8E3DE] rounded-lg p-3 whitespace-pre-wrap max-h-48 overflow-y-auto font-mono">
-                {msgText}
-              </pre>
-              <div className="flex flex-col gap-2">
-                {waHref && (
-                  <a
-                    href={waHref}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={() => {
-                      onSendMessage({
-                        channel: 'whatsapp',
-                        recipientPhone: sendModalOrder.customerPhone,
-                        recipientName: sendModalOrder.customerName,
-                        template: 'receipt',
-                        body: msgText,
-                        hasConsent: true,
-                      }).catch(() => null);
-                    }}
-                    className="inline-flex items-center justify-center gap-2 py-2 text-xs font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534]"
-                  >
-                    <MessageCircle className="w-4 h-4" /> WhatsApp-এ পাঠান
-                  </a>
-                )}
-                {smsHref && (
-                  <a
-                    href={smsHref}
-                    onClick={() => {
-                      onSendMessage({
-                        channel: 'sms',
-                        recipientPhone: sendModalOrder.customerPhone,
-                        recipientName: sendModalOrder.customerName,
-                        template: 'receipt',
-                        body: msgText,
-                        hasConsent: true,
-                      }).catch(() => null);
-                    }}
-                    className="inline-flex items-center justify-center gap-2 py-2 text-xs font-semibold text-[#0B6E52] bg-[#EEF7F3] border border-[#C6E3D7] rounded-lg hover:bg-[#DCF2E9]"
-                  >
-                    <Phone className="w-4 h-4" /> মোবাইল SMS পাঠান
-                  </a>
-                )}
-                {mailHref && (
-                  <a
-                    href={mailHref}
-                    className="inline-flex items-center justify-center gap-2 py-2 text-xs font-semibold text-[#273D35] bg-white border border-[#D8E3DE] rounded-lg hover:bg-[#F4F7F5]"
-                  >
-                    <Mail className="w-4 h-4" /> Send Email
-                  </a>
-                )}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] text-[#5B7269]">
+                  <span className="font-semibold">
+                    {sendModalChannel === 'sms'
+                      ? t(lang, `সংক্ষিপ্ত SMS (${smsStats.chars} অক্ষর)`, `Short SMS (${smsStats.chars} chars)`)
+                      : t(lang, 'WhatsApp বিস্তারিত রশিদ', 'Full WhatsApp receipt')}
+                  </span>
+                  {(sendModalSmsCustom !== null || sendModalWaCustom !== null) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSendModalSmsCustom(null);
+                        setSendModalWaCustom(null);
+                      }}
+                      className="inline-flex items-center gap-1 text-[#0B6E52] font-semibold hover:underline"
+                    >
+                      <RotateCcw className="w-3 h-3" /> {t(lang, 'রিসেট', 'Reset')}
+                    </button>
+                  )}
+                </div>
+                <textarea
+                  rows={sendModalChannel === 'sms' ? 3 : 7}
+                  value={activeText}
+                  onChange={(e) => {
+                    if (sendModalChannel === 'sms') setSendModalSmsCustom(e.target.value);
+                    else setSendModalWaCustom(e.target.value);
+                  }}
+                  className="w-full text-xs bg-[#F9FBFA] border border-[#D8E3DE] rounded-lg p-3 leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#0B6E52]/25 focus:border-[#0B6E52]"
+                />
               </div>
+              <ManualMessageActions
+                lang={lang}
+                phone={activePhone}
+                message={activeText}
+                smsMessage={smsText}
+                whatsappMessage={waText}
+                compact
+                onAction={(channel, method, sentBody) => {
+                  if (method === 'copy') return;
+                  onSendMessage({
+                    channel,
+                    recipientPhone: activePhone.trim(),
+                    recipientName: sendModalOrder.customerName,
+                    template: 'pos_receipt',
+                    body: sentBody,
+                    hasConsent: true,
+                  }).catch(() => null);
+                  if (method === 'google_messages_web') {
+                    onStatus(
+                      t(
+                        lang,
+                        'সংক্ষিপ্ত SMS কপি হয়েছে! Google Messages Web-এ পেস্ট করে Send করুন।',
+                        'Short SMS copied! Paste in Google Messages Web and click Send.'
+                      )
+                    );
+                  }
+                }}
+              />
+              {mailHref && (
+                <a
+                  href={mailHref}
+                  className="w-full inline-flex items-center justify-center gap-2 py-2 text-xs font-semibold text-[#273D35] bg-white border border-[#D8E3DE] rounded-lg hover:bg-[#F4F7F5]"
+                >
+                  <Mail className="w-4 h-4" /> Send Email
+                </a>
+              )}
             </div>
           </div>
         );
@@ -879,7 +969,7 @@ export function DailySalesTab({
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => window.setTimeout(() => printThermal58mm(), 100)}
+                onClick={() => window.setTimeout(() => printThermal58mm(getEffectiveReceiptConfig(settings)), 100)}
                 className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 text-xs font-semibold text-white bg-[#0B6E52] rounded-lg hover:bg-[#095942]"
               >
                 <Printer className="w-4 h-4" /> {t(lang, '৫৮মিমি প্রিন্ট', 'Print 58mm')}
@@ -895,7 +985,12 @@ export function DailySalesTab({
           </div>
           {createPortal(
             <div className="hidden thermal-receipt-58">
-              <ThermalReceipt58 settings={settings} order={receiptModalOrder} lang={lang} />
+              <ThermalReceipt58
+                settings={settings}
+                order={receiptModalOrder}
+                lang={lang}
+                config={getEffectiveReceiptConfig(settings)}
+              />
             </div>,
             document.body
           )}
